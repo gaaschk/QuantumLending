@@ -128,23 +128,23 @@ LOS_SNAPSHOT=0
 PORT=$MINI_PORT
 EOF
   chmod 600 "\$R/.env"
-  if [ "\$(\"\$PSQL\" -d postgres -tAc \"SELECT 1 FROM pg_roles WHERE rolname='quantumlending'\")" != "1" ]; then
-    "\$PSQL" -d postgres -c "CREATE ROLE quantumlending LOGIN PASSWORD '\$DB_PW'"
+  if [ "$(\$PSQL -d postgres -tAc \"SELECT 1 FROM pg_roles WHERE rolname='quantumlending'\")" != "1" ]; then
+    \$PSQL -d postgres -c "CREATE ROLE quantumlending LOGIN PASSWORD '\$DB_PW'"
     echo "    created role quantumlending"
   fi
-  if [ "\$(\"\$PSQL\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='quantumlending'\")" != "1" ]; then
-    "\$PSQL" -d postgres -c "CREATE DATABASE quantumlending OWNER quantumlending"
+  if [ "$(\$PSQL -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='quantumlending'\")" != "1" ]; then
+    \$PSQL -d postgres -c "CREATE DATABASE quantumlending OWNER quantumlending"
     echo "    created database quantumlending"
   fi
 else
   # Existing env; make sure the role/db exist without rotating the password.
-  if [ "\$(\"\$PSQL\" -d postgres -tAc \"SELECT 1 FROM pg_roles WHERE rolname='quantumlending'\")" != "1" ]; then
+  if [ "$(\$PSQL -d postgres -tAc \"SELECT 1 FROM pg_roles WHERE rolname='quantumlending'\")" != "1" ]; then
     DB_PW="\$(sed -n 's/^DATABASE_URL=.*:\/\/quantumlending:\([^@]*\)@.*/\1/p' "\$R/.env")"
-    "\$PSQL" -d postgres -c "CREATE ROLE quantumlending LOGIN PASSWORD '\$DB_PW'"
+    \$PSQL -d postgres -c "CREATE ROLE quantumlending LOGIN PASSWORD '\$DB_PW'"
     echo "    created role quantumlending (password from existing env)"
   fi
-  if [ "\$(\"\$PSQL\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='quantumlending'\")" != "1" ]; then
-    "\$PSQL" -d postgres -c "CREATE DATABASE quantumlending OWNER quantumlending"
+  if [ "$(\$PSQL -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='quantumlending'\")" != "1" ]; then
+    \$PSQL -d postgres -c "CREATE DATABASE quantumlending OWNER quantumlending"
     echo "    created database quantumlending"
   fi
 fi
