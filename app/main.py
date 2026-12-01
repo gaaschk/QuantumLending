@@ -343,8 +343,13 @@ def advance_clock(req: ClockAdvanceRequest):
 
 @app.get("/api/v1/health", tags=["health"])
 def health():
+    # Phase 1: the database is checked but never fails the endpoint — the
+    # in-memory demo must keep working when PostgreSQL is down.
+    from app.db import check_db
+
     return {
         "status": "ok",
+        "db": "ok" if check_db() else "error",
         "today": today().isoformat(),
         "borrowers": len(_store.borrowers),
         "applications": len(_store.applications),
