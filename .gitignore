@@ -10,6 +10,9 @@ data/
 # Local UI verification screenshots (not part of the deliverable)
 screenshots/
 
+# Git worktrees live inside the repo so they stay with the project
+.worktrees/
+
 # JetBrains IDE
 .idea/
 
