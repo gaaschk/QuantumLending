@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- QuantumLending launchd agent (takeover of the tunnel origin).
+         Generated from the template by scripts/deploy_mac_mini.sh, which
+         substitutes __HOME__ and __PORT__.
+         The wrapper (run/start.sh) sources the chmod-600 env file
+         (~/quantumlending/.env) because launchd does not inherit a shell
+         and we never put secrets in the plist. -->
+    <key>Label</key>
+    <string>com.gaasch.quantumlending</string>
+
+    <key>UserName</key>
+    <string>kevingaasch</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__HOME__/quantumlending/run/start.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__HOME__/quantumlending</string>
+
+    <!-- The wrapper (run/start.sh) binds uvicorn to 127.0.0.1:__PORT__ with
+         --proxy-headers --forwarded-allow-ips 127.0.0.1 so the app sees the
+         https scheme and real client IP from Cloudflare on the loopback. -->
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/quantumlending/logs/server.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__HOME__/quantumlending/logs/server.err</string>
+</dict>
+</plist>
