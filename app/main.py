@@ -1,0 +1,280 @@
+"""FastAPI application wiring the LOS domain services under /api/v1.
+
+Each bounded context (intake, underwriting, origination, servicing, documents,
+notifications) exposes REST-like endpoints. State lives in one in-memory
+``StoreIndex`` shared by the services, which is how cross-service data is
+shared in this MVP; services communicate through the in-process event bus.
+
+All money crosses the wire as strings (see ``app.json.MoneyJSONResponse``).
+Everything is synthetic demo data.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from app import clock
+from app.audit import AuditLog
+from app.clock import today
+from app.documents import DocumentService
+from app.events import EventBus
+from app.intake import IntakeService
+from app.json import MoneyJSONResponse
+from app.models import DisbursementStatus, StoreIndex
+from app.notifications import NotificationService
+from app.origination import OriginationService
+from app.runtime import Runtime
+from app.servicing import ServicingService
+from app.underwriting import UnderwritingService
+
+import os
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Save a JSON snapshot on clean shutdown when LOS_SNAPSHOT=1.
+    if os.environ.get("LOS_SNAPSHOT", "0") == "1":
+        from app.snapshot import save_snapshot
+
+        save_snapshot(_store, _DATA_DIR)
+    yield
+
+
+app = FastAPI(
+    title="Loan Origination & Servicing (LOS) API",
+    description=(
+        "Synthetic-data MVP for US private student loans. Not connected to "
+        "real credit bureaus, payment rails, or regulatory systems."
+    ),
+    version="0.1.0",
+    default_response_class=MoneyJSONResponse,
+    lifespan=lifespan,
+)
+
+# ---------------------------------------------------------------------------
+# Composition root: one store + one bus shared in memory, injectable clock
+# ---------------------------------------------------------------------------
+
+_DATA_DIR = Path(os.environ.get("LOS_DATA_DIR", "data"))
+_rt = Runtime.build(data_dir=_DATA_DIR)
+_audit_log = _rt.audit_log
+_bus = _rt.bus
+_store = _rt.store
+
+# Optional JSON snapshot persistence (LOS_SNAPSHOT=1); off by default so the
+# demo always starts from a clean in-memory state.
+if os.environ.get("LOS_SNAPSHOT", "0") == "1":
+    from app.snapshot import load_snapshot
+
+    restored = load_snapshot(_DATA_DIR)
+    if restored is not None:
+        _rt.store.borrowers = restored.borrowers
+        _rt.store.applications = restored.applications
+        _rt.store.loans = restored.loans
+        _rt.store.documents = restored.documents
+        _rt.store.notifications = restored.notifications
+
+intake = _rt.intake
+underwriting = _rt.underwriting
+origination = _rt.origination
+servicing = _rt.servicing
+docsvc = _rt.documents
+notifications = _rt.notifications
+
+
+# ---------------------------------------------------------------------------
+# Request models (wire format; money arrives as strings)
+# ---------------------------------------------------------------------------
+
+
+class BorrowerCreate(BaseModel):
+    first_name: str = "Alex"
+    last_name: str = "Sample"
+    email: str = "alex.sample@example.com"
+    dob: date = date(2004, 6, 15)
+    credit_score: int = 730
+    annual_income: str = "45000.00"
+
+
+class ApplicationCreate(BaseModel):
+    borrower_id: str
+    amount: str  # money as string
+    term_months: int = 120
+
+
+class DecisionRequest(BaseModel):
+    application_id: str
+
+
+class OriginateRequest(BaseModel):
+    application_id: str
+
+
+class PaymentRequest(BaseModel):
+    loan_id: str
+    amount: str
+
+
+class ForbearanceRequest(BaseModel):
+    loan_id: str
+    until: date
+
+
+class DisburseRequest(BaseModel):
+    loan_id: str
+
+
+# ---------------------------------------------------------------------------
+# Intake
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/v1/intake/borrowers", tags=["intake"])
+def create_borrower(req: BorrowerCreate):
+    borrower = intake.create_borrower(
+        first_name=req.first_name,
+        last_name=req.last_name,
+        email=req.email,
+        dob=req.dob,
+        credit_score=req.credit_score,
+        annual_income=Decimal(req.annual_income),
+    )
+    return borrower.model_dump(mode="json")
+
+
+@app.post("/api/v1/intake/applications", tags=["intake"])
+def submit_application(req: ApplicationCreate):
+    application = intake.submit_application(
+        borrower_id=req.borrower_id,
+        amount=Decimal(req.amount),
+        term_months=req.term_months,
+    )
+    return application.model_dump(mode="json")
+
+
+@app.get("/api/v1/intake/applications", tags=["intake"])
+def list_applications(borrower_id: Optional[str] = None):
+    return [a.model_dump(mode="json") for a in intake.list_applications(borrower_id)]
+
+
+# ---------------------------------------------------------------------------
+# Underwriting
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/v1/underwriting/decide", tags=["underwriting"])
+def decide(req: DecisionRequest):
+    application = underwriting.decide(req.application_id)
+    return application.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# Origination
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/v1/origination/originate", tags=["origination"])
+def originate(req: OriginateRequest):
+    loan = origination.originate(req.application_id)
+    return loan.model_dump(mode="json")
+
+
+@app.post("/api/v1/origination/disburse", tags=["origination"])
+def disburse(req: DisburseRequest):
+    loan = _store.find_loan(req.loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="loan not found")
+    for d in loan.disbursements:
+        if d.status == DisbursementStatus.scheduled:
+            d.status = DisbursementStatus.paid
+            d.paid_on = today()
+    _audit_log.record("origination", "loan.disbursed", "loan", loan.id, {})
+    _bus.publish("loan.disbursed", {"loan_id": loan.id})
+    return loan.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# Servicing
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/v1/servicing/payments", tags=["servicing"])
+def post_payment(req: PaymentRequest):
+    payment = servicing.post_payment(req.loan_id, Decimal(req.amount))
+    return payment.model_dump(mode="json")
+
+
+@app.post("/api/v1/servicing/payments/missed", tags=["servicing"])
+def record_missed(req: DisburseRequest):
+    payment = servicing.record_missed_payment(req.loan_id)
+    return payment.model_dump(mode="json")
+
+
+@app.post("/api/v1/servicing/forbearance", tags=["servicing"])
+def forbearance(req: ForbearanceRequest):
+    loan = servicing.place_in_forbearance(req.loan_id, req.until)
+    return loan.model_dump(mode="json")
+
+
+@app.get("/api/v1/servicing/loans/{loan_id}", tags=["servicing"])
+def get_loan(loan_id: str):
+    loan = _store.find_loan(loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="loan not found")
+    return loan.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# Documents / notifications / audit
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/documents", tags=["documents"])
+def list_documents(loan_id: Optional[str] = None):
+    return [d.model_dump(mode="json") for d in docsvc.list_documents(loan_id)]
+
+
+@app.get("/api/v1/notifications", tags=["notifications"])
+def list_notifications(borrower_id: str):
+    return [n.model_dump(mode="json") for n in notifications.list_for(borrower_id)]
+
+
+@app.get("/api/v1/audit", tags=["audit"])
+def get_audit_log():
+    return [
+        {
+            "ts": str(e.ts),
+            "actor": e.actor,
+            "action": e.action,
+            "subject_type": e.subject_type,
+            "subject_id": e.subject_id,
+            "detail": e.detail,
+        }
+        for e in _audit_log.entries
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/health", tags=["health"])
+def health():
+    return {
+        "status": "ok",
+        "today": today().isoformat(),
+        "borrowers": len(_store.borrowers),
+        "applications": len(_store.applications),
+        "loans": len(_store.loans),
+        "documents": len(_store.documents),
+        "notifications": len(_store.notifications),
+        "audit_entries": len(_audit_log.entries),
+    }

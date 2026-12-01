@@ -1,0 +1,10 @@
+services:
+  los:
+    build: .
+    ports:
+      - "8050:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      LOS_DATA_DIR: /app/data
+      LOS_SNAPSHOT: "0"
