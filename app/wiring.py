@@ -5,7 +5,8 @@ Subscribes handlers on the bus so the end-to-end flow runs itself:
 - ``application.submitted`` triggers the underwriting decision.
 - ``application.decision`` (approved) auto-originates the loan, generates the
   promissory note + disclosure, and notifies the borrower.
-- ``loan.created`` sends the disbursement notification.
+- ``loan.created`` fires when the loan record is created.
+- ``loan.disbursed`` sends the disbursement notification (after the disburse step).
 - ``delinquency.escalated`` sends a delinquency alert.
 
 Both the FastAPI app (``app.main``) and the CLI demo (``app.run_demo``) use
@@ -52,7 +53,7 @@ def wire_flow(
             f"monthly payment ${loan.monthly_payment}. (synthetic demo)",
         )
 
-    def on_loan_created(event) -> None:
+    def on_loan_disbursed(event) -> None:
         loan = store.find_loan(event.payload["loan_id"])
         if loan is None:
             return
@@ -60,8 +61,8 @@ def wire_flow(
             loan.borrower_id,
             NotificationKind.disbursement,
             "Loan disbursed",
-            f"Loan {loan.id} disbursed ${loan.amount} on {loan.disbursed_on}. "
-            f"(synthetic demo)",
+            f"Loan {loan.id} disbursed ${loan.amount} on "
+            f"{loan.disbursed_on}. (synthetic demo)",
         )
 
     def on_delinquency(event) -> None:
@@ -90,6 +91,6 @@ def wire_flow(
 
     bus.subscribe("application.submitted", on_application_submitted)
     bus.subscribe("application.decision", on_decision)
-    bus.subscribe("loan.created", on_loan_created)
+    bus.subscribe("loan.disbursed", on_loan_disbursed)
     bus.subscribe("delinquency.escalated", on_delinquency)
     bus.subscribe("loan.forbearance", on_forbearance)

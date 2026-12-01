@@ -8,6 +8,7 @@ of days past due.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 
 from app import audit, clock, events
@@ -94,6 +95,9 @@ class ServicingService:
         loan.payments.append(payment)
         loan.delinquency_bucket = DelinquencyBucket.current
         loan.delinquency_days = 0
+        # Advance the due date by one 30-day month (MVP convention).
+        if loan.status != LoanStatus.paid and loan.next_payment_date:
+            loan.next_payment_date = loan.next_payment_date + timedelta(days=30)
         self.audit.record(
             "servicing", "payment.posted", "loan", loan.id,
             {"amount": str(amount), "principal": str(principal),

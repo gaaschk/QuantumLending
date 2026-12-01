@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LOS Demo — Student Loan Origination &amp; Servicing</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="banner">Synthetic demo data — not a real lender, no real credit checks, no real payments.</div>
+    <div class="header-row">
+      <div class="brand">LOS <span class="brand-sub">Loan Origination &amp; Servicing · demo</span></div>
+      <div class="clock-controls">
+        <span class="clock-label">Demo today</span>
+        <span id="clock-today" class="clock-value" title="Demo clock">—</span>
+        <button id="clock-back" class="btn btn-sm" aria-label="Rewind demo clock 1 day" data-days="-1">« –1d</button>
+        <button id="clock-forward" class="btn btn-sm btn-primary" aria-label="Advance demo clock 1 day" data-days="1">+1d »</button>
+        <button id="clock-forward30" class="btn btn-sm" aria-label="Advance demo clock 30 days" data-days="30">+30d</button>
+      </div>
+    </div>
+    <nav class="main-nav" aria-label="Primary">
+      <a href="#dashboard" data-route="dashboard">Dashboard</a>
+      <a href="#applications" data-route="applications">Applications</a>
+      <a href="#loans" data-route="loans">Loans</a>
+      <a href="#audit" data-route="audit">Audit Log</a>
+    </nav>
+  </header>
+
+  <main id="app" class="content" tabindex="-1">
+    <div class="loading" id="loading">Loading…</div>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

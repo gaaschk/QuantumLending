@@ -61,6 +61,15 @@ def main() -> None:
     print(f"amortization: {len(loan.amortization)} periods; final balance "
           f"${loan.amortization[-1].balance}")
 
+    banner("Disbursement")
+    rt.origination.disburse(loan.id)
+    loan = rt.store.find_loan(loan.id)
+    print(f"disbursed ${loan.disbursements[0].amount} "
+          f"(paid on {loan.disbursements[0].paid_on})")
+    for n in rt.notifications.list_for(borrower.id):
+        if n.kind.value == "disbursement":
+            print(f"notification: [{n.kind.value}] {n.subject}")
+
     banner("Documents generated (data/)")
     for doc in rt.store.documents:
         print(f"- {doc.id} ({doc.kind.value}) -> data/")

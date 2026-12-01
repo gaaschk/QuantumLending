@@ -81,6 +81,13 @@ class OriginationService:
         app = self.store.find_application(application_id)
         if app is None:
             raise KeyError(f"application not found: {application_id}")
+        # Idempotent: an already-originated application returns its existing loan.
+        existing = next(
+            (l for l in self.store.loans if l.application_id == application_id),
+            None,
+        )
+        if existing is not None:
+            return existing
         if app.decision != "approved" or app.rate_percent is None:
             raise ValueError(f"application {application_id} not approved")
 
@@ -101,7 +108,8 @@ class OriginationService:
                 app.amount, app.rate_percent, app.term_months, today
             ),
             disbursements=[
-                Disbursement(date=today, amount=app.amount, status=DisbursementStatus.paid, paid_on=today)
+                Disbursement(date=today, amount=app.amount,
+                             status=DisbursementStatus.scheduled)
             ],
         )
         self.store.add(loan)
@@ -119,4 +127,23 @@ class OriginationService:
             "loan.created",
             {"loan_id": loan.id, "application_id": app.id, "borrower_id": app.borrower_id},
         )
+        return loan
+
+    def disburse(self, loan_id: str) -> Loan:
+        """Pay out any scheduled disbursements; returns the updated loan."""
+        loan = self.store.find_loan(loan_id)
+        if loan is None:
+            raise KeyError(f"loan not found: {loan_id}")
+        changed = False
+        for d in loan.disbursements:
+            if d.status == DisbursementStatus.scheduled:
+                d.status = DisbursementStatus.paid
+                d.paid_on = clock.today()
+                changed = True
+        if changed:
+            self.audit.record(
+                "origination", "loan.disbursed", "loan", loan.id,
+                {"amount": str(loan.amount), "paid_on": str(loan.disbursements[0].paid_on)},
+            )
+            self.bus.publish("loan.disbursed", {"loan_id": loan.id})
         return loan

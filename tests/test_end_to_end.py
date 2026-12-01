@@ -48,26 +48,40 @@ def test_full_flow_via_api():
         assert target["decision"] == "approved"
         assert target["status"] == "originated"
 
-        # 4. loan exists with amortization
+        # 4. loan exists with a scheduled disbursement
+        r = client.get("/api/v1/servicing/loans")
+        assert r.status_code == 200
+        loan = next(l for l in r.json() if l["application_id"] == application_id)
+        loan_id = loan["id"]
+        r = client.get(f"/api/v1/servicing/loans/{loan_id}")
+        assert r.status_code == 200
+        assert r.json()["disbursements"][0]["status"] == "scheduled"
+
+        # 5. disburse the loan
+        r = client.post("/api/v1/origination/disburse",
+                        json={"loan_id": loan_id})
+        assert r.status_code == 200, r.text
+        assert r.json()["disbursements"][0]["status"] == "paid"
+        r = client.get(f"/api/v1/notifications?borrower_id={borrower_id}")
+        kinds = [n["kind"] for n in r.json()]
+        assert "disbursement" in kinds
+
+        # 6. audit trail includes the key steps
         r = client.get("/api/v1/audit")
         assert r.status_code == 200
         actions = [e["action"] for e in r.json()]
         assert "application.approved" in actions
         assert "loan.created" in actions
+        assert "loan.disbursed" in actions
         assert "document.generated" in actions
         assert "notification.sent" in actions
 
-        # 5. notifications were sent to the borrower
-        r = client.get(f"/api/v1/notifications?borrower_id={borrower_id}")
-        assert r.status_code == 200
-        assert len(r.json()) >= 1
-
-        # 6. documents exist
+        # 7. documents exist
         r = client.get("/api/v1/documents")
         assert r.status_code == 200
         assert len(r.json()) >= 2
 
-        # 7. health reflects the flow
+        # 8. health reflects the flow
         r = client.get("/api/v1/health")
         body = r.json()
         assert body["status"] == "ok"

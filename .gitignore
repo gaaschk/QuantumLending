@@ -7,5 +7,11 @@ __pycache__/
 # Runtime data (synthetic snapshots and generated documents)
 data/
 
+# Local UI verification screenshots (not part of the deliverable)
+screenshots/
+
+# JetBrains IDE
+.idea/
+
 # macOS
 .DS_Store

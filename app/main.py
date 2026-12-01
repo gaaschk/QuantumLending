@@ -27,7 +27,7 @@ from app.documents import DocumentService
 from app.events import EventBus
 from app.intake import IntakeService
 from app.json import MoneyJSONResponse
-from app.models import DisbursementStatus, StoreIndex
+from app.models import LoanStatus, StoreIndex
 from app.notifications import NotificationService
 from app.origination import OriginationService
 from app.runtime import Runtime
@@ -39,12 +39,13 @@ import os
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    yield
     # Save a JSON snapshot on clean shutdown when LOS_SNAPSHOT=1.
+    # (Runs *after* yield, i.e. during shutdown — never at startup.)
     if os.environ.get("LOS_SNAPSHOT", "0") == "1":
         from app.snapshot import save_snapshot
 
         save_snapshot(_store, _DATA_DIR)
-    yield
 
 
 app = FastAPI(
@@ -63,6 +64,9 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 
 _DATA_DIR = Path(os.environ.get("LOS_DATA_DIR", "data"))
+# Pin the demo clock at startup so the header clock and /api/v1/clock/advance
+# behave like the run_demo clock: advancing actually moves "today".
+clock.set_today(clock.today())
 _rt = Runtime.build(data_dir=_DATA_DIR)
 _audit_log = _rt.audit_log
 _bus = _rt.bus
@@ -131,6 +135,10 @@ class DisburseRequest(BaseModel):
     loan_id: str
 
 
+class ClockAdvanceRequest(BaseModel):
+    days: int = 1
+
+
 # ---------------------------------------------------------------------------
 # Intake
 # ---------------------------------------------------------------------------
@@ -157,6 +165,21 @@ def submit_application(req: ApplicationCreate):
         term_months=req.term_months,
     )
     return application.model_dump(mode="json")
+
+
+@app.get("/api/v1/intake/borrowers", tags=["intake"])
+def list_borrowers():
+    """List borrowers (summary fields, newest last)."""
+    return [
+        {
+            "id": b.id,
+            "first_name": b.first_name,
+            "last_name": b.last_name,
+            "email": b.email,
+            "credit_score": b.credit_score,
+        }
+        for b in _store.borrowers
+    ]
 
 
 @app.get("/api/v1/intake/applications", tags=["intake"])
@@ -188,15 +211,10 @@ def originate(req: OriginateRequest):
 
 @app.post("/api/v1/origination/disburse", tags=["origination"])
 def disburse(req: DisburseRequest):
-    loan = _store.find_loan(req.loan_id)
-    if loan is None:
+    try:
+        loan = origination.disburse(req.loan_id)
+    except KeyError:
         raise HTTPException(status_code=404, detail="loan not found")
-    for d in loan.disbursements:
-        if d.status == DisbursementStatus.scheduled:
-            d.status = DisbursementStatus.paid
-            d.paid_on = today()
-    _audit_log.record("origination", "loan.disbursed", "loan", loan.id, {})
-    _bus.publish("loan.disbursed", {"loan_id": loan.id})
     return loan.model_dump(mode="json")
 
 
@@ -231,6 +249,39 @@ def get_loan(loan_id: str):
     return loan.model_dump(mode="json")
 
 
+@app.get("/api/v1/servicing/loans", tags=["servicing"])
+def list_loans():
+    """List loans with summary fields (borrower name, status, bucket, balance)."""
+    result = []
+    for loan in _store.loans:
+        borrower = _store.find_borrower(loan.borrower_id)
+        result.append(
+            {
+                "id": loan.id,
+                "application_id": loan.application_id,
+                "borrower_id": loan.borrower_id,
+                "borrower_name": (
+                    f"{borrower.first_name} {borrower.last_name}"
+                    if borrower else ""
+                ),
+                "status": loan.status.value,
+                "delinquency_bucket": loan.delinquency_bucket.value,
+                "delinquency_days": loan.delinquency_days,
+                "amount": str(loan.amount),
+                "balance": str(loan.balance),
+                "monthly_payment": str(loan.monthly_payment),
+                "rate_percent": str(loan.rate_percent),
+                "term_months": loan.term_months,
+                "disbursed_on": loan.disbursed_on.isoformat(),
+                "next_payment_date": (
+                    loan.next_payment_date.isoformat()
+                    if loan.next_payment_date else None
+                ),
+            }
+        )
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Documents / notifications / audit
 # ---------------------------------------------------------------------------
@@ -262,6 +313,30 @@ def get_audit_log():
 
 
 # ---------------------------------------------------------------------------
+# Demo clock
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/clock", tags=["clock"])
+def get_clock():
+    return {"today": today().isoformat()}
+
+
+@app.post("/api/v1/clock/advance", tags=["clock"])
+def advance_clock(req: ClockAdvanceRequest):
+    """Advance the demo clock by *days*; returns the new 'today'.
+
+    Also re-evaluates delinquency for every active loan (mirrors the demo:
+    as time moves, past-due loans escalate their bucket).
+    """
+    clock.advance(req.days)
+    for loan in _store.loans:
+        if loan.status == LoanStatus.active:
+            servicing.update_delinquency(loan.id)
+    return {"today": today().isoformat(), "days": req.days}
+
+
+# ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
 
@@ -278,3 +353,14 @@ def health():
         "notifications": len(_store.notifications),
         "audit_entries": len(_audit_log.entries),
     }
+
+
+# ---------------------------------------------------------------------------
+# Static frontend (no Node build step)
+# ---------------------------------------------------------------------------
+# Serve the vanilla HTML/JS/CSS UI at "/". Registered last so the /api/v1/*
+# path operations always win (FastAPI path operations take precedence over
+# the mounted static files).
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "static"
+if _FRONTEND_DIR.is_dir():
+    app.frontend("/", directory=str(_FRONTEND_DIR))

@@ -68,11 +68,29 @@ whole flow. One shared in-memory `StoreIndex` holds all entities.
 The flow is synchronous: when `POST /api/v1/intake/applications` returns, the
 application has already been underwritten and, if approved, originated.
 
+## Web UI
+
+The browser UI is served by FastAPI at `/` — no Node build step. Plain
+HTML/CSS + vanilla ES modules under `static/`. After starting the API
+(above), open http://localhost:8000/.
+
+Screens: Dashboard (KPIs, loans by status/bucket, recent activity),
+Applications (borrower + application form, decision list), Loans (summary
+list), Loan detail (terms, amortization, payments, documents, notifications;
+actions: disburse, post payment, record missed, forbearance), and a
+filterable Audit log. A persistent banner marks everything as synthetic demo
+data, and the header shows the demo clock with «Advance day(s)» controls that
+drive delinquency over time.
+
+Design notes: `docs/ui-design.md`. The UI talks to the same `/api/v1`
+endpoints; money displays as USD with amounts coming from string fields.
+
 ## API surface (all under `/api/v1`)
 
 | Domain        | Endpoint                             | Method |
 |---------------|--------------------------------------|--------|
 | intake        | `/intake/borrowers`                  | POST   |
+| intake        | `/intake/borrowers`                  | GET    |
 | intake        | `/intake/applications`               | POST   |
 | intake        | `/intake/applications`               | GET    |
 | underwriting  | `/underwriting/decide`               | POST   |
@@ -82,9 +100,12 @@ application has already been underwritten and, if approved, originated.
 | servicing     | `/servicing/payments/missed`         | POST   |
 | servicing     | `/servicing/forbearance`             | POST   |
 | servicing     | `/servicing/loans/{loan_id}`         | GET    |
+| servicing     | `/servicing/loans`                   | GET    |
 | documents     | `/documents`                         | GET    |
 | notifications | `/notifications?borrower_id=...`     | GET    |
 | audit         | `/audit`                             | GET    |
+| clock         | `/clock`                             | GET    |
+| clock         | `/clock/advance`                     | POST   |
 | health        | `/health`                            | GET    |
 
 All money values are `Decimal` internally and serialized as **strings** in
@@ -118,7 +139,9 @@ app/
   snapshot.py      # optional JSON snapshot persistence under data/
   main.py          # FastAPI app, /api/v1 routes
   run_demo.py      # CLI demo: full timeline, deterministic clock
+static/            # browser UI (vanilla HTML/CSS/ES modules, served at /)
 tests/             # pytest suite (amortization, underwriting, servicing, e2e)
 docs/plan.md       # MVP plan
+docs/ui-design.md  # web UI design document
 data/              # gitignored; generated synthetic documents
 ```
