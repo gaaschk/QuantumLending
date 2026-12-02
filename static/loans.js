@@ -1,8 +1,8 @@
 // Loans list: summary table linking to loan detail.
 
-import { api, money, badge, escapeHtml, fmtDate } from "./app.js";
+import { money, badge, escapeHtml, fmtDate, pollScreen } from "./app.js";
 
-export async function renderLoansList(app) {
+export async function renderLoansList(app, api) {
   app.innerHTML = `
     <h1>Loans</h1>
     <p class="muted small">All loans on synthetic data. Select a row to open loan detail.</p>
@@ -13,7 +13,7 @@ export async function renderLoansList(app) {
 
   const refresh = async () => {
     const loans = await api("/servicing/loans");
-    const tbl = document.getElementById("tbl-loans");
+    const tbl = app.querySelector("#tbl-loans");
     if (!tbl) return;
     if (!loans.length) {
       tbl.innerHTML = '<tbody><tr><td class="empty">No loans yet — create and originate an application.</td></tr></tbody>';
@@ -47,6 +47,5 @@ export async function renderLoansList(app) {
   };
 
   await refresh();
-  const timer = setInterval(refresh, 5000);
-  app.dataset.timer = timer;
+  pollScreen(app, refresh, 5000);
 }

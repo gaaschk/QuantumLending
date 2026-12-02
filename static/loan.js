@@ -1,9 +1,9 @@
 // Loan detail: terms, disbursements, amortization, payments, documents,
 // notifications; actions: disburse, post payment, miss payment, forbearance.
 
-import { api, money, badge, escapeHtml, toast, fmtDate } from "./app.js";
+import { money, badge, escapeHtml, toast, fmtDate, pollScreen } from "./app.js";
 
-export async function renderLoanDetail(app, loanId) {
+export async function renderLoanDetail(app, api, loanId) {
   app.innerHTML = `
     <p><a href="#loans" class="small muted">← Back to loans</a></p>
     <h1>Loan <span class="muted small">${escapeHtml(loanId)}</span></h1>
@@ -112,7 +112,7 @@ export async function renderLoanDetail(app, loanId) {
       renderOverview(loan);
       await refreshTab(activeTab);
     } catch (err) {
-      toast(err.message, true);
+      if (app.isConnected) toast(err.message, true);
     }
   };
 
@@ -140,7 +140,9 @@ export async function renderLoanDetail(app, loanId) {
     btn.addEventListener("click", () => {
       tabs.forEach((b) => b.classList.toggle("active", b === btn));
       activeTab = btn.dataset.tab;
-      refreshTab(activeTab);
+      refreshTab(activeTab).catch((err) => {
+        if (app.isConnected) toast(err.message, true);
+      });
     });
   });
 
@@ -225,16 +227,9 @@ export async function renderLoanDetail(app, loanId) {
   await refreshTab(activeTab);
 
   // live refresh every 5 s
-  const timer = setInterval(async () => {
-    try {
-      loan = await api(`/servicing/loans/${encodeURIComponent(loanId)}`);
-      renderOverview(loan);
-      if (document.querySelector(".tab-btn.active")) {
-        await refreshTab(document.querySelector(".tab-btn.active").dataset.tab);
-      }
-    } catch {
-      /* next tick */
-    }
+  pollScreen(app, async () => {
+    loan = await api(`/servicing/loans/${encodeURIComponent(loanId)}`);
+    renderOverview(loan);
+    await refreshTab(activeTab);
   }, 5000);
-  app.dataset.timer = timer;
 }

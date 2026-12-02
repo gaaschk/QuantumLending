@@ -1,8 +1,8 @@
 // Audit log: filterable table of every recorded state change.
 
-import { api, escapeHtml, fmtDate } from "./app.js";
+import { escapeHtml, fmtDate, pollScreen, toast } from "./app.js";
 
-export async function renderAudit(app) {
+export async function renderAudit(app, api) {
   app.innerHTML = `
     <h1>Audit log</h1>
     <p class="muted small">Every state change recorded by the in-memory audit log (newest first).</p>
@@ -51,7 +51,7 @@ export async function renderAudit(app) {
       })
       .slice(0, 100);
 
-    const tbl = document.getElementById("tbl-audit");
+    const tbl = app.querySelector("#tbl-audit");
     tbl.innerHTML = filtered.length
       ? `<thead><tr><th>Date</th><th>Actor</th><th>Action</th><th>Subject</th><th>Detail</th></tr></thead>
          <tbody>${filtered
@@ -68,11 +68,13 @@ export async function renderAudit(app) {
       : '<tbody><tr><td class="empty">No matching entries</td></tr></tbody>';
   };
 
-  qEl.addEventListener("input", refresh);
-  actorEl.addEventListener("change", refresh);
-  document.getElementById("audit-refresh").addEventListener("click", refresh);
+  const refreshOnInput = () => refresh().catch((err) => {
+    if (app.isConnected) toast(err.message, true);
+  });
+  qEl.addEventListener("input", refreshOnInput);
+  actorEl.addEventListener("change", refreshOnInput);
+  app.querySelector("#audit-refresh").addEventListener("click", refreshOnInput);
 
   await refresh();
-  const timer = setInterval(refresh, 10000);
-  app.dataset.timer = timer;
+  pollScreen(app, refresh, 10000);
 }

@@ -1,8 +1,8 @@
 // Applications: create borrower + application, list with decisions.
 
-import { api, escapeHtml, money, badge, toast, fmtDate } from "./app.js";
+import { escapeHtml, money, badge, toast } from "./app.js";
 
-export async function renderApplications(app) {
+export async function renderApplications(app, api) {
   app.innerHTML = `
     <h1>Applications</h1>
     <p class="muted small">Create a synthetic borrower and submit a loan application. Underwriting and origination run automatically on submission.</p>
@@ -87,11 +87,10 @@ export async function renderApplications(app) {
       });
       statusEl.textContent = "";
       toast(`Application ${application.id} submitted — decision: ${application.decision}`);
-      await renderApplications(app); // re-render to show the new row
-      handleApplicationForm();
+      await renderApplications(app, api); // re-render to show the new row
     } catch (err) {
       statusEl.textContent = "";
-      toast(err.message, true);
+      if (app.isConnected) toast(err.message, true);
     } finally {
       submitBtn.disabled = false;
     }
@@ -99,10 +98,11 @@ export async function renderApplications(app) {
 
   document.getElementById("app-reset").addEventListener("click", () => form.reset());
 
-  await loadApplications();
+  await loadApplications(app, api);
+  bindApplicationRows(app);
 }
 
-async function loadApplications() {
+async function loadApplications(app, api) {
   const [applications, borrowers, loans] = await Promise.all([
     api("/intake/applications"),
     api("/intake/borrowers"),
@@ -110,7 +110,7 @@ async function loadApplications() {
   ]);
   const byId = new Map(borrowers.map((b) => [b.id, b]));
   const loanForApp = new Map(loans.map((l) => [l.application_id, l.id]));
-  const tbl = document.getElementById("tbl-apps");
+  const tbl = app.querySelector("#tbl-apps");
   if (!applications.length) {
     tbl.innerHTML = '<tbody><tr><td class="empty">No applications yet</td></tr></tbody>';
     return;
@@ -142,8 +142,8 @@ async function loadApplications() {
 }
 
 // Called after render, binds row clicks.
-export function handleApplicationForm() {
-  document.querySelectorAll("#tbl-apps tr.clickable").forEach((tr) => {
+function bindApplicationRows(app) {
+  app.querySelectorAll("#tbl-apps tr.clickable").forEach((tr) => {
     tr.addEventListener("click", () => {
       const loanId = tr.querySelector("a[href^='#loan/']");
       if (loanId) window.location.hash = loanId.getAttribute("href");
