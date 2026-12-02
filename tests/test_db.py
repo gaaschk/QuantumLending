@@ -1,4 +1,4 @@
-"""Phase 1 persistence-foundation tests.
+"""Database configuration, auth migration, and PostgreSQL contract tests.
 
 These run against a real PostgreSQL via the session-scoped ``pg_engine``
 fixture (see ``tests/conftest.py``) and skip with a clear message when
@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import os
 from unittest import mock
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.db import DEFAULT_DATABASE_URL, _ensure_psycopg_driver, database_url
 
@@ -82,7 +84,7 @@ def test_health_reports_db_error_when_database_is_down():
 # ---------------------------------------------------------------------------
 
 
-def test_alembic_version_table_present_after_upgrade(pg_engine):
+def test_alembic_head_and_tables_after_upgrade(pg_engine):
     with pg_engine.connect() as conn:
         rows = conn.execute(
             text(
@@ -91,10 +93,88 @@ def test_alembic_version_table_present_after_upgrade(pg_engine):
             )
         ).scalars().all()
         version = conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert version.scalar() == "0001_baseline"
-    assert rows == ["alembic_version"], (
-        "Phase 1 must not create domain tables; found: %r" % rows
-    )
+        assert version.scalar_one() == "0002_auth_rbac"
+    assert set(rows) == {
+        "alembic_version", "users", "roles", "permissions",
+        "user_roles", "role_permissions",
+    }
+
+
+def test_database_enforces_auth_contract(pg_engine):
+    # Direct SQL bypasses ORM validation and relationship cascades.
+    with pg_engine.connect() as conn:
+        def run(sql, **params):
+            return conn.execute(text(sql), params)
+
+        def rejected(constraint, sql, **params):
+            with pytest.raises(IntegrityError) as error, conn.begin_nested():
+                run(sql, **params)
+            assert error.value.orig.diag.constraint_name == constraint
+
+        insert_user = (
+            "INSERT INTO users (email, username, hashed_password) "
+            "VALUES (:email, :username, 'test-hash') "
+            "RETURNING id, created_at, updated_at, is_active, is_locked"
+        )
+        actor, created, updated, active, locked = run(
+            insert_user, email="Actor@example.test", username="actor",
+        ).one()
+        assert isinstance(actor, UUID)
+        assert created.utcoffset() is not None and created == updated
+        assert active is True and locked is False
+        user = run(insert_user, email="user@example.test", username="user").one().id
+        role = run(
+            "INSERT INTO roles (name, created_by_id) VALUES ('editor', :actor) RETURNING id",
+            actor=actor,
+        ).scalar_one()
+        permission = run(
+            "INSERT INTO permissions (name, updated_by_id) VALUES ('read', :actor) RETURNING id",
+            actor=actor,
+        ).scalar_one()
+        run("UPDATE users SET created_by_id = :actor WHERE id = :user", actor=actor, user=user)
+
+        rejected("ck_users_deleted_inactive",
+                 "UPDATE users SET deleted_at = now() WHERE id = :actor", actor=actor)
+        run("UPDATE users SET deleted_at = now(), is_active = false WHERE id = :actor", actor=actor)
+        rejected("ux_users_email_lower", insert_user, email="ACTOR@example.test", username="new")
+        rejected("uq_users_username", insert_user, email="other@example.test", username="user")
+        rejected("uq_roles_name", "INSERT INTO roles (name) VALUES ('editor')")
+        rejected("uq_permissions_name", "INSERT INTO permissions (name) VALUES ('read')")
+
+        user_grant = "INSERT INTO user_roles (user_id, role_id) VALUES (:user, :role)"
+        role_grant = "INSERT INTO role_permissions (role_id, permission_id) VALUES (:role, :perm)"
+        rejected("fk_user_roles_user_id", user_grant, user=uuid4(), role=role)
+        rejected("fk_role_permissions_permission_id", role_grant, role=role, perm=uuid4())
+        run(user_grant, user=user, role=role)
+        run(role_grant, role=role, perm=permission)
+        rejected("uq_user_roles_user_id_role_id", user_grant, user=user, role=role)
+        rejected("uq_role_permissions_role_id_permission_id", role_grant, role=role, perm=permission)
+
+        run("DELETE FROM users WHERE id = :actor", actor=actor)
+        assert run("SELECT created_by_id FROM users WHERE id = :user", user=user).scalar_one() is None
+        assert run("SELECT created_by_id FROM roles WHERE id = :role", role=role).scalar_one() is None
+        assert run(
+            "SELECT updated_by_id FROM permissions WHERE id = :perm", perm=permission
+        ).scalar_one() is None
+        run("DELETE FROM users WHERE id = :user", user=user)
+        assert not run("SELECT 1 FROM user_roles WHERE user_id = :user", user=user).first()
+        # Deleting the role removes grants without removing their endpoints.
+        other = run(insert_user, email="other@example.test", username="other").one().id
+        run(user_grant, user=other, role=role)
+        run("DELETE FROM roles WHERE id = :role", role=role)
+        assert not run("SELECT 1 FROM user_roles WHERE role_id = :role", role=role).first()
+        assert not run("SELECT 1 FROM role_permissions WHERE role_id = :role", role=role).first()
+        assert run("SELECT id FROM users WHERE id = :user", user=other).scalar_one() == other
+        assert run(
+            "SELECT id FROM permissions WHERE id = :perm", perm=permission,
+        ).scalar_one() == permission
+        role = run("INSERT INTO roles (name) VALUES ('other') RETURNING id").scalar_one()
+        run(role_grant, role=role, perm=permission)
+        run("DELETE FROM permissions WHERE id = :perm", perm=permission)
+        assert not run(
+            "SELECT 1 FROM role_permissions WHERE permission_id = :perm", perm=permission,
+        ).first()
+        assert run("SELECT id FROM roles WHERE id = :role", role=role).scalar_one() == role
 
 
 def test_health_reports_db_ok_with_live_postgres(pg_engine):
@@ -112,8 +192,18 @@ def test_health_reports_db_ok_with_live_postgres(pg_engine):
 
 
 def test_sessions_roundtrip(pg_engine):
+    from app.auth.models import Permission, Role, User
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        value = session.execute(text("SELECT 42")).scalar()
-    assert value == 42
+        user = User(email=" Session@example.test ", username="session", hashed_password="test-hash")
+        role = Role(name="session-reader")
+        role.permissions.append(Permission(name="session-read"))
+        user.roles.append(role)
+        session.add(user)
+        session.flush()
+        user_id = user.id
+        session.expunge_all()
+        reloaded = session.get(User, user_id)
+        assert reloaded.email == "Session@example.test"
+        assert [permission.name for permission in reloaded.roles[0].permissions] == ["session-read"]

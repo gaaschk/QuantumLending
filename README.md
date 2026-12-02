@@ -16,24 +16,33 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 2. PostgreSQL (Phase 1: persistence foundation)
+# 2. PostgreSQL 13+ (auth/RBAC storage)
 #    The app is configured from the DATABASE_URL environment variable; there
 #    are no hardcoded credentials. Local dev default (a Postgres.app-style
 #    install that trusts your OS user, no password):
 createdb quantumlending
 #    Run schema migrations:
-alembic upgrade head
+python -m alembic upgrade head
 #    (Set DATABASE_URL to override, e.g.
 #     DATABASE_URL=postgresql+psycopg://user:pass@dbhost:5432/quantumlending)
-#    Phase 1 creates only the alembic_version marker; domain tables land in
-#    a later phase. The app itself still runs on the in-memory store, so
-#    PostgreSQL being down never blocks the demo.
 
 # 3. Run the API
 uvicorn app.main:app --reload --port 8000
 # in another shell, run the end-to-end demo
 python -m app.run_demo
 ```
+
+The [auth/RBAC schema](docs/auth-design.md) is installed by Alembic; app startup
+does not migrate, seed, or create credentials. Set `DATABASE_URL` before
+starting the app or running migrations. `python -m alembic current` should report
+`0002_auth_rbac (head)`, and `python -m alembic check` checks for ORM drift.
+
+Borrowers, applications, loans/payments, document metadata and notifications
+still use the in-memory store with optional JSON snapshots. Generated documents
+remain files, and the runtime audit trail remains in memory. This migration
+does not import existing state or add authentication to the API. Do not stamp
+a database with an old auth draft; inventory and reconcile it separately.
+Downgrading to `0001_baseline` deletes all auth/RBAC records.
 
 ## Run with Docker Compose
 
@@ -163,8 +172,8 @@ app/
   snapshot.py      # optional JSON snapshot persistence under data/
   main.py          # FastAPI app, /api/v1 routes
   run_demo.py      # CLI demo: full timeline, deterministic clock
-alembic/           # migration pipeline (alembic.ini at repo root) — Phase 1
-                   # baseline creates only alembic_version; domain tables later
+alembic/           # migration pipeline (alembic.ini at repo root)
+                   # baseline marker followed by auth/RBAC tables
 static/            # browser UI (vanilla HTML/CSS/ES modules, served at /)
 tests/             # pytest suite (amortization, underwriting, servicing, e2e)
 docs/plan.md       # MVP plan
