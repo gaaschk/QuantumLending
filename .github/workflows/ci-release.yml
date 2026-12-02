@@ -52,3 +52,24 @@ jobs:
           asset_path: release-*.tar.gz
           asset_name: ${{ github.ref_name }}.tar.gz
           content-type: application/gzip
+
+  - name: Push release branch
+    if: ${{ success() }}
+    env:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+    run: |
+      git config user.name "GitHub Actions"
+      git config user.email "actions@github.com"
+      git remote set-url origin https://x-access-token:${{ secrets.GH_TOKEN }}@github.com/gaaschk/QuantumLending.git
+      git fetch origin
+      git push -u origin ci-release-agnostic
+
+  - name: Create Pull Request
+    if: ${{ success() }}
+    uses: peter-evans/create-pull-request@v4
+    with:
+      token: ${{ secrets.GH_TOKEN }}
+      title: "CI Release: artifact-based packaging + one-click deploy scaffolding"
+      body: "Automated artifact packaging and deployment scaffolding. DRRP runbook included. This PR carries the artifact tooling (ci-release.yml, packaging scripts) and deployment docs."
+      base: main
+      head: ci-release-agnostic
