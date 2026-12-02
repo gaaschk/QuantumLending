@@ -1,4 +1,4 @@
-"""PostgreSQL persistence foundation (Phase 1).
+"""PostgreSQL configuration and sessions for auth and RBAC.
 
 Everything database-related is configured from the ``DATABASE_URL``
 environment variable; no credentials are hardcoded anywhere. The local
@@ -7,10 +7,8 @@ localhost:5432 (e.g. Postgres.app on macOS):
 
     postgresql+psycopg://localhost:5432/quantumlending
 
-Phase 1 scope: engine, session factory, FastAPI dependency, health probe,
-and the (empty) declarative ``Base`` that Alembic is wired to. Domain
-models stay in the in-memory ``StoreIndex`` for now; Phase 2 moves them
-onto SQLAlchemy tables registered on ``Base``.
+Auth models register on ``Base`` when imported. LOS domain models stay in
+the in-memory ``StoreIndex``.
 """
 
 from __future__ import annotations
@@ -21,6 +19,7 @@ from collections.abc import Iterator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import Pool
 
 # Local dev default: no credentials, TCP to localhost (a Postgres.app-style
 # install trusts the local OS user). Override with DATABASE_URL.
@@ -32,7 +31,7 @@ _CONNECT_TIMEOUT_SECONDS = 3
 
 
 class Base(DeclarativeBase):
-    """Declarative base for Phase 2 domain tables (intentionally empty now)."""
+    """Shared declarative base for database-backed models."""
 
 
 def database_url() -> str:
@@ -54,13 +53,14 @@ def _ensure_psycopg_driver(raw: str) -> str:
     return raw
 
 
-def make_engine(url: str | None = None) -> Engine:
+def make_engine(url: str | None = None, *, poolclass: type[Pool] | None = None) -> Engine:
     """Build an engine for *url* (default: the effective database URL).
 
     ``pool_pre_ping`` drops connections the server has closed underneath us.
     """
     return create_engine(
-        url or database_url(),
+        _ensure_psycopg_driver(url) if url else database_url(),
+        poolclass=poolclass,
         pool_pre_ping=True,
         connect_args={"connect_timeout": _CONNECT_TIMEOUT_SECONDS},
     )
@@ -76,16 +76,9 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI dependency yielding a SQLAlchemy session.
-
-    Deliberately unused by routes for now (the store is still in memory);
-    Phase 2 adopts it where persistence lands.
-    """
-    db = SessionLocal()
-    try:
+    """Yield a SQLAlchemy session; callers decide when to commit."""
+    with SessionLocal() as db:
         yield db
-    finally:
-        db.close()
 
 
 def check_db(target: Engine | None = None) -> bool:
