@@ -3,15 +3,18 @@ name: CI Release
 on:
   push:
     tags:
-      - \"v*\"
+      - 'v*'
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: write
+  pull-requests: write
 
 jobs:
   release-artifact:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    # Remove explicit PAT usage; use the runner's built-in token
     env:
       PYVER: 3.11
     steps:
@@ -53,19 +56,20 @@ jobs:
           asset_name: ${{ github.ref_name }}.tar.gz
           content-type: application/gzip
 
-      - name: Install GitHub CLI
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gh
-
-      - name: Authenticate gh
-        run: |
-          echo "${{ secrets.GH_TOKEN }}" | gh auth login --with-token
-
-      - name: Push release branch via gh
+      - name: Push release branch (via runner token)
         if: ${{ success() }}
         run: |
-          gh repo set-default-owner gh-organization 2>/dev/null || true
-          gh pr create --head ci-release-agnostic --base main --title "CI Release: artifact-based packaging + one-click deploy scaffolding" --body "Automated artifact packaging and deployment scaffolding. DRRP runbook included. This PR carries the artifact tooling (ci-release.yml, packaging scripts) and deployment docs."
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git fetch origin
+          git push -u origin ci-release-agnostic
 
-  # End of plan A replacement (can include canary steps later)
+      - name: Create Pull Request
+        if: ${{ success() }}
+        uses: peter-evans/create-pull-request@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          title: "CI Release: artifact-based packaging + one-click deploy scaffolding"
+          body: "Automated artifact packaging and deployment scaffolding. DRRP runbook included. This PR carries the artifact tooling (ci-release.yml, packaging scripts) and deployment docs."
+          base: main
+          head: ci-release-agnostic
