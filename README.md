@@ -11,10 +11,25 @@ servicing system, built with FastAPI and synthetic data only.
 ## Run locally (no Docker)
 
 ```bash
+# 1. Requirements
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-# run the API
+
+# 2. PostgreSQL (Phase 1: persistence foundation)
+#    The app is configured from the DATABASE_URL environment variable; there
+#    are no hardcoded credentials. Local dev default (a Postgres.app-style
+#    install that trusts your OS user, no password):
+createdb quantumlending
+#    Run schema migrations:
+alembic upgrade head
+#    (Set DATABASE_URL to override, e.g.
+#     DATABASE_URL=postgresql+psycopg://user:pass@dbhost:5432/quantumlending)
+#    Phase 1 creates only the alembic_version marker; domain tables land in
+#    a later phase. The app itself still runs on the in-memory store, so
+#    PostgreSQL being down never blocks the demo.
+
+# 3. Run the API
 uvicorn app.main:app --reload --port 8000
 # in another shell, run the end-to-end demo
 python -m app.run_demo
@@ -36,6 +51,11 @@ in-memory stores on shutdown.
 ```bash
 pytest -q
 ```
+
+Tests run against a real PostgreSQL when `DATABASE_URL` is set (they use a
+dedicated `quantumlending_test` database whose schema is recreated per
+session); without it, the database tests skip with a clear message and the
+in-memory suite still passes.
 
 ## How data flows between services
 
@@ -108,6 +128,9 @@ endpoints; money displays as USD with amounts coming from string fields.
 | clock         | `/clock/advance`                     | POST   |
 | health        | `/health`                            | GET    |
 
+`/api/v1/health` also reports `"db": "ok" | "error"` from a `SELECT 1`; a
+down database never fails the endpoint.
+
 All money values are `Decimal` internally and serialized as **strings** in
 JSON (e.g. `"20000.00"`), never as floats.
 
@@ -127,6 +150,7 @@ app/
   clock.py         # injectable deterministic clock
   events.py        # in-process pub/sub event bus
   audit.py         # append-only audit log
+  db.py            # PostgreSQL foundation: engine, session, health probe
   models.py        # pydantic domain models (Borrower, Application, Loan, ...)
   runtime.py       # composition root: builds a fully wired Runtime
   wiring.py        # event subscriptions that drive the end-to-end flow
@@ -139,6 +163,8 @@ app/
   snapshot.py      # optional JSON snapshot persistence under data/
   main.py          # FastAPI app, /api/v1 routes
   run_demo.py      # CLI demo: full timeline, deterministic clock
+alembic/           # migration pipeline (alembic.ini at repo root) — Phase 1
+                   # baseline creates only alembic_version; domain tables later
 static/            # browser UI (vanilla HTML/CSS/ES modules, served at /)
 tests/             # pytest suite (amortization, underwriting, servicing, e2e)
 docs/plan.md       # MVP plan
