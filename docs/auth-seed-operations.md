@@ -17,7 +17,7 @@ startup hook, a deployment step, or a password reset command.
 2. Confirm that the reviewed auth migration was applied separately.
    Run `python -m alembic heads`, `python -m alembic current`, and
    `python -m alembic check` against that database. Expect one head on the
-   chain `0001_baseline -> 0002_auth_rbac -> 0003_auth_sessions -> 0004_auth_admin`
+   chain `0001_baseline -> 0002_auth_rbac -> 0003_auth_sessions -> 0004_auth_admin -> 0005_invitation_smtp`
    and no schema drift. If the database
    has an unknown or divergent draft revision, stop. Do not stamp it or seed
    over it. Coordinate an approved reconciliation and backup first.
