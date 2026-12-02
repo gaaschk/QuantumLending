@@ -1,10 +1,13 @@
 """Same-origin user management and staff invitation endpoints."""
 
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 import json
 import re
-from typing import Annotated, TypeVar
+from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
 from sqlalchemy.orm import Session
@@ -12,8 +15,9 @@ from sqlalchemy.orm import Session
 from app.auth import admin_service as service
 from app.auth.dependencies import (
     CurrentIdentity, get_current_identity, load_current_identity, require_permission,
-    require_same_origin,
+    require_lending_admin, require_same_origin,
 )
+from app.auth.invitation_mail import InvitationMailer, InvitationSMTPSettings, cipher, relay_allowlist
 from app.auth.models import User
 from app.auth.passwords import validate_new_password
 from app.db import get_db
@@ -38,7 +42,28 @@ class _UserList(BaseModel):
 
 
 class _InvitationToken(BaseModel):
-    token: str
+    token: str | None = None
+    email_status: Literal["accepted", "unconfirmed"] | None = None
+
+
+class _SMTPWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    host: str = Field(min_length=1, max_length=253)
+    port: int = Field(strict=True, ge=1, le=65535)
+    username: str = Field(min_length=1, max_length=254)
+    sender: str = Field(min_length=1, max_length=254)
+    password: str | None = Field(default=None, min_length=1, max_length=1024,
+                                 repr=False, json_schema_extra={"writeOnly": True})
+
+
+class _SMTPView(BaseModel):
+    host: str = ""
+    port: int = 465
+    username: str = ""
+    sender: str = ""
+    has_password: bool = False
+    allowed_relays: list[str]
+    editable: bool
 
 
 class _InvitationCreate(BaseModel):
@@ -47,6 +72,7 @@ class _InvitationCreate(BaseModel):
     email: str = Field(min_length=1, max_length=255)
     username: str = Field(min_length=1, max_length=150)
     role: service.BuiltinRole
+    send_email: StrictBool = False
 
     @field_validator("email")
     @classmethod
@@ -147,8 +173,86 @@ def list_users(
     return _UserList(users=[_summary(user) for user in service.list_users(db)])
 
 
+def _smtp_view(settings: InvitationSMTPSettings | None) -> _SMTPView:
+    relays = sorted(relay_allowlist())
+    try:
+        cipher()
+        editable = bool(relays)
+    except ValueError:
+        editable = False
+    response = _SMTPView(allowed_relays=relays, editable=editable)
+    if settings:
+        response.host = settings.host
+        response.port = settings.port
+        response.username = settings.username
+        response.sender = settings.sender
+        response.has_password = bool(settings.password_ciphertext)
+    return response
+
+
+@router.get("/admin/invitation-smtp", dependencies=[Depends(require_lending_admin)])
+def read_invitation_smtp(db: Db, response: Response) -> _SMTPView:
+    response.headers.update(_NO_STORE)
+    return _smtp_view(db.get(InvitationSMTPSettings, 1))
+
+
+async def _smtp_body(request: Request) -> _SMTPWrite:
+    return await _private_json(request, _SMTPWrite)
+
+
+@router.put(
+    "/admin/invitation-smtp", dependencies=[Depends(require_lending_admin)],
+    openapi_extra=_json_body_schema(_SMTPWrite),
+)
+def write_invitation_smtp(
+    db: Db, request: Request, response: Response,
+    body: Annotated[_SMTPWrite, Depends(_smtp_body)],
+) -> _SMTPView:
+    service.lock_admin_writes(db)
+    # Re-read the role under the same lock used by staff management changes.
+    if "admin" not in load_current_identity(request, db).roles:
+        raise HTTPException(403, "Insufficient permission.")
+    try:
+        encryption = cipher()
+    except ValueError:
+        raise HTTPException(503, "SMTP credential storage is not configured.") from None
+    host = body.host.strip().lower()
+    if f"{host}:{body.port}" not in relay_allowlist():
+        raise HTTPException(422, "Select an approved SMTP relay.")
+    try:
+        sender = Address(addr_spec=body.sender.strip())
+        if not sender.username or not sender.domain:
+            raise ValueError
+    except (HeaderParseError, ValueError, IndexError):
+        raise HTTPException(422, "Enter a valid sender email address.") from None
+    username = body.username.strip()
+    if (not username or not username.isprintable()
+            or (body.password is not None and not body.password.isprintable())):
+        raise HTTPException(422, "Invalid SMTP credentials.")
+    settings = db.get(InvitationSMTPSettings, 1)
+    if body.password is None and (
+        settings is None or (settings.host, settings.port, settings.username) != (host, body.port, username)
+    ):
+        raise HTTPException(422, "Enter a password for this SMTP relay and username.")
+    if settings is None:
+        settings = InvitationSMTPSettings(id=1)
+        db.add(settings)
+    settings.host, settings.port, settings.username, settings.sender = host, body.port, username, sender.addr_spec
+    if body.password is not None:
+        settings.password_ciphertext = encryption.encrypt(body.password.encode()).decode("ascii")
+    else:
+        try:
+            encryption.decrypt(settings.password_ciphertext.encode("ascii"))
+        except InvalidToken:
+            raise HTTPException(422, "Re-enter the SMTP password.") from None
+    result = _smtp_view(settings)
+    db.commit()
+    response.headers.update(_NO_STORE)
+    return result
+
+
 @router.post(
-    "/admin/invitations", status_code=201,
+    "/admin/invitations", status_code=201, response_model_exclude_none=True,
     openapi_extra=_json_body_schema(_InvitationCreate),
 )
 def create_invitation(
@@ -157,10 +261,27 @@ def create_invitation(
     body: Annotated[_InvitationCreate, Depends(_invitation_create_body)],
 ) -> _InvitationToken:
     _authorize_write(request, db, actor, set(_PROVISION_PERMISSIONS))
+    mailer = None
+    if body.send_email:
+        try:
+            recipient = Address(addr_spec=body.email)
+            if not recipient.username or not recipient.domain:
+                raise ValueError
+        except (HeaderParseError, ValueError, IndexError):
+            raise HTTPException(422, "Invalid invitation email address.") from None
+        try:
+            mailer = InvitationMailer.configured(db)
+        except (HeaderParseError, ValueError, IndexError, InvalidToken):
+            raise HTTPException(503, "Invitation email is not configured.") from None
     response.headers.update(_NO_STORE)
-    return _InvitationToken(token=service.create_invitation(
+    token = service.create_invitation(
         db, actor.id, email=body.email, username=body.username, role_name=body.role,
-    ))
+    )
+    if mailer is None:
+        return _InvitationToken(token=token)
+    if mailer.send(recipient, token):
+        return _InvitationToken(email_status="accepted")
+    return _InvitationToken(token=token, email_status="unconfirmed")
 
 
 @router.post(

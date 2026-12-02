@@ -15,8 +15,9 @@ from sqlalchemy.exc import SQLAlchemyError
 BASELINE = "0001_baseline"
 AUTH = "0002_auth_rbac"
 SESSIONS = "0003_auth_sessions"
-HEAD = "0004_auth_admin"
-LINEAGE = (BASELINE, AUTH, SESSIONS, HEAD)
+ADMIN = "0004_auth_admin"
+HEAD = "0005_invitation_smtp"
+LINEAGE = (BASELINE, AUTH, SESSIONS, ADMIN, HEAD)
 
 
 def main() -> None:

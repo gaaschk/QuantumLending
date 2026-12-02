@@ -40,7 +40,7 @@ browser origin (e.g. `https://los.example.com`, no trailing slash). See
 The [auth/RBAC schema](docs/auth-design.md) is installed by Alembic; app startup
 does not migrate, seed, or create credentials. Set `DATABASE_URL` before
 starting the app or running migrations. `python -m alembic current` should report
-`0004_auth_admin (head)`, and `python -m alembic check` checks for ORM drift.
+`0005_invitation_smtp (head)`, and `python -m alembic check` checks for ORM drift.
 
 Borrowers, applications, loans/payments, document metadata and notifications
 still use the in-memory store with optional JSON snapshots. Generated documents

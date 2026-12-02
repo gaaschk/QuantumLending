@@ -51,3 +51,24 @@ Substitute the placeholders with synthetic values (or use the fixture admin
 defaults). This mode creates and updates a fixed synthetic account, so use a
 fresh database for each run. Do not use it against a database with real data.
 In production, use HTTPS and do not enable insecure local mode.
+
+### Invitation email settings
+
+The server operator enables storage and chooses permitted SMTP destinations once:
+set `LOS_INVITE_SETTINGS_KEY` to a dedicated Fernet key, and set
+`LOS_INVITE_SMTP_ALLOWED_RELAYS` to a comma-separated list of exact
+`hostname:port` pairs for trusted implicit-TLS mail relays (typically port 465).
+Keep the key outside the database and back it up securely; after changing the
+key, re-enter the relay password. Do not list internal services or generic
+ports. The existing public HTTPS `LOS_AUTH_ORIGIN` is used in the email.
+
+In **User management → Invitation email settings**, admins choose an approved
+relay and save its username, sender address, and password. The app encrypts the
+password in PostgreSQL and never sends it back to the browser. Saved settings
+override the optional legacy `LOS_INVITE_SMTP_HOST`, `_PORT`, `_USERNAME`,
+`_PASSWORD`, and `_FROM` environment configuration. Changes take effect without
+an app restart and do not send email.
+
+Select **Send invitation by email** when creating an invitation. The email
+contains a one-time token as text, not in the link. If the relay's acceptance
+cannot be confirmed, the same token is shown for private manual delivery.

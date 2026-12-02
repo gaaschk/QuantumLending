@@ -8,6 +8,7 @@ export async function renderUsers(app, api, identity) {
   const has = (permission) => identity.permissions.includes(permission);
   app.innerHTML = `
     <h1>User management</h1>
+    ${identity.roles.includes("admin") ? smtpSection() : ""}
     ${has("write_users") && has("assign_roles") ? inviteSection() : ""}
     <section class="section">
       <h2>Users</h2>
@@ -23,6 +24,8 @@ export async function renderUsers(app, api, identity) {
   const retry = app.querySelector("#retry-users");
   const invite = app.querySelector("#invite-user");
   if (invite) bindInvite(app, api);
+  const smtp = app.querySelector("#invitation-smtp");
+  if (smtp) bindSMTP(smtp, api);
   const load = async () => {
     retry.hidden = true;
     error.textContent = "";
@@ -56,6 +59,70 @@ export async function renderUsers(app, api, identity) {
   await load();
 }
 
+function smtpSection() {
+  return `
+    <details class="section" id="invitation-smtp">
+      <summary>Invitation email settings</summary>
+      <p role="status"></p>
+      <form method="post" autocomplete="off" hidden>
+        <div class="form-grid">
+          <label>SMTP relay <select name="relay" required></select></label>
+          <label>SMTP username <input name="username" maxlength="254" required></label>
+          <label>Sender email <input name="sender" type="email" maxlength="254" required></label>
+          <label>SMTP password <input name="password" type="password" maxlength="1024" autocomplete="new-password"></label>
+        </div>
+        <p>Leave the password blank to keep it for the same relay and username. Saving does not send email.</p>
+        <button class="btn btn-primary" type="submit">Save email settings</button>
+      </form>
+    </details>`;
+}
+
+function bindSMTP(section, api) {
+  const form = section.querySelector("form");
+  const status = section.querySelector("[role=status]");
+  const submit = form.querySelector("button");
+  const inputs = form.elements;
+  const show = (data) => {
+    inputs.relay.replaceChildren(...data.allowed_relays.map((relay) => new Option(relay, relay)));
+    const savedRelay = `${data.host}:${data.port}`;
+    if (data.allowed_relays.includes(savedRelay)) inputs.relay.value = savedRelay;
+    inputs.username.value = data.username;
+    inputs.sender.value = data.sender;
+    inputs.password.value = "";
+    inputs.password.required = !data.has_password;
+    form.hidden = !data.editable;
+  };
+  section.addEventListener("toggle", async () => {
+    if (!section.open) return;
+    status.textContent = "Loading email settings…";
+    try {
+      const data = await api("/admin/invitation-smtp");
+      show(data);
+      status.textContent = data.editable ? "" : "Ask the server operator to enable credential storage and approve an SMTP relay.";
+    } catch {
+      status.textContent = "Could not load email settings.";
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const [host, port] = inputs.relay.value.split(":");
+    const body = { host, port: Number(port), username: inputs.username.value, sender: inputs.sender.value };
+    if (inputs.password.value) body.password = inputs.password.value;
+    submit.disabled = true;
+    try {
+      show(await api("/admin/invitation-smtp", { method: "PUT", body }));
+      status.textContent = "Email settings saved.";
+    } catch (err) {
+      status.textContent = err.status === 422
+        ? "Check the relay and sender. Enter the password when changing the relay or username."
+        : "Could not save email settings.";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
 function inviteSection() {
   return `
     <section class="section" id="invite-user" hidden>
@@ -69,6 +136,7 @@ function inviteSection() {
           <div><label for="user-role">Role</label>
             <select id="user-role">${roleOptions("viewer")}</select></div>
         </div>
+        <label><input id="send-invite-email" type="checkbox"> Send invitation by email</label>
         <div class="form-actions"><button class="btn btn-primary" type="submit">Create invitation</button></div>
       </form>
       <p id="create-invite-status" role="status"></p>
@@ -89,6 +157,7 @@ function bindInvite(app, api) {
   const email = app.querySelector("#user-email");
   const username = app.querySelector("#user-name");
   const role = app.querySelector("#user-role");
+  const sendEmail = app.querySelector("#send-invite-email");
   const result = app.querySelector(".invite-result");
   const token = app.querySelector("#created-token");
   const status = app.querySelector("#create-invite-status");
@@ -117,22 +186,32 @@ function bindInvite(app, api) {
       username.focus();
       return;
     }
+    if (sendEmail.checked) body.send_email = true;
     clearToken();
     button.disabled = true;
     status.textContent = "Creating invitation…";
     try {
       const data = await api("/admin/invitations", { method: "POST", body });
+      if (data?.email_status === "accepted") {
+        form.reset();
+        status.textContent = "Invitation accepted by the mail server.";
+        return;
+      }
       if (typeof data?.token !== "string" || !data.token) throw new Error("Invalid invitation response");
       form.reset();
       token.value = data.token;
       result.hidden = false;
-      status.textContent = "Invitation created.";
+      status.textContent = data.email_status === "unconfirmed"
+        ? "Email delivery could not be confirmed. You can share this same token privately."
+        : "Invitation created.";
       token.focus();
       token.select();
     } catch (err) {
       if (!app.isConnected) return;
       status.textContent = "";
-      error.textContent = mutationError(err.status, "create the invitation");
+      error.textContent = body.send_email && err.status === 503
+        ? "Invitation email is unavailable. Uncheck the email option to share a token manually."
+        : mutationError(err.status, "create the invitation");
     } finally {
       button.disabled = false;
     }
