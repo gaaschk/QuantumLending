@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from app import clock
 from app.snapshot import SNAPSHOT_FILE, load_snapshot, save_snapshot
 from app.models import Borrower, StoreIndex
@@ -27,7 +25,7 @@ def test_snapshot_roundtrip(tmp_path: Path):
     assert restored.borrowers[0].first_name == "Snap"
 
 
-def test_snapshot_saved_on_shutdown_not_startup(tmp_path: Path, monkeypatch):
+def test_snapshot_saved_on_shutdown_not_startup(tmp_path: Path, monkeypatch, lending_client):
     """The fix: with LOS_SNAPSHOT=1, no file is written at startup; it is
     written when the app shuts down (lifespan exits)."""
     import app.main as main
@@ -36,11 +34,10 @@ def test_snapshot_saved_on_shutdown_not_startup(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(main, "_DATA_DIR", tmp_path)
     clock.set_today(date(2026, 5, 1))
     try:
-        with TestClient(main.app) as client:
+        # Enter/exit explicitly here so the shutdown effect is observed within the test.
+        with lending_client as client:
             snapshot_path = tmp_path / SNAPSHOT_FILE
-            # During startup/lifespan-enter, nothing has been saved yet.
             assert not snapshot_path.exists()
-
             r = client.post(
                 "/api/v1/intake/borrowers",
                 json={

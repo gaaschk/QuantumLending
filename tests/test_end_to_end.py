@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi.testclient import TestClient
-
 from app import clock
-from app.main import app
 
 
-def test_full_flow_via_api():
+def test_full_flow_via_api(lending_client):
     clock.set_today(date(2026, 1, 15))
-    client = TestClient(app)
+    client = lending_client
     try:
         # 1. create borrower
         r = client.post(
@@ -81,10 +78,10 @@ def test_full_flow_via_api():
         assert r.status_code == 200
         assert len(r.json()) >= 2
 
-        # 8. health reflects the flow
-        r = client.get("/api/v1/health")
+        # 8. the private portfolio summary reflects the flow
+        r = client.get("/api/v1/portfolio/summary")
         body = r.json()
-        assert body["status"] == "ok"
+        assert r.status_code == 200
         assert body["loans"] >= 1
     finally:
         clock.set_today(None)

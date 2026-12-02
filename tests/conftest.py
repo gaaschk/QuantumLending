@@ -81,3 +81,22 @@ def pg_engine():
         engine.dispose()
         _reset_schema(engine)
         engine.dispose()
+
+
+@pytest.fixture
+def lending_client(monkeypatch):
+    """Exercise the legacy lending flows without requiring PostgreSQL."""
+    from uuid import UUID
+
+    from fastapi.testclient import TestClient
+
+    from app.auth.dependencies import CurrentIdentity, get_current_identity, guard_private_api
+    from app.main import app
+
+    admin = CurrentIdentity(
+        id=UUID(int=1), email="fixture@example.test", username="fixture",
+        roles=["admin"], permissions=[], csrf_token="unused",
+    )
+    monkeypatch.setitem(app.dependency_overrides, guard_private_api, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_current_identity, lambda: admin)
+    return TestClient(app)

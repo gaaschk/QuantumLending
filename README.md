@@ -26,21 +26,26 @@ python -m alembic upgrade head
 #    (Set DATABASE_URL to override, e.g.
 #     DATABASE_URL=postgresql+psycopg://user:pass@dbhost:5432/quantumlending)
 
-# 3. Run the API
-uvicorn app.main:app --reload --port 8000
+# 3. Bootstrap the first admin using docs/auth-seed-operations.md, then run the API
+LOS_AUTH_INSECURE_LOCAL=1 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 # in another shell, run the end-to-end demo
 python -m app.run_demo
 ```
 
+Open `http://127.0.0.1:8000` for loopback development. For an HTTPS deployment,
+leave `LOS_AUTH_INSECURE_LOCAL` unset and set `LOS_AUTH_ORIGIN` to the exact
+browser origin (e.g. `https://los.example.com`, no trailing slash). See
+[session configuration and API](docs/auth-sessions.md).
+
 The [auth/RBAC schema](docs/auth-design.md) is installed by Alembic; app startup
 does not migrate, seed, or create credentials. Set `DATABASE_URL` before
 starting the app or running migrations. `python -m alembic current` should report
-`0002_auth_rbac (head)`, and `python -m alembic check` checks for ORM drift.
+`0003_auth_sessions (head)`, and `python -m alembic check` checks for ORM drift.
 
 Borrowers, applications, loans/payments, document metadata and notifications
 still use the in-memory store with optional JSON snapshots. Generated documents
-remain files, and the runtime audit trail remains in memory. This migration
-does not import existing state or add authentication to the API. Do not stamp
+remain files, and the runtime audit trail remains in memory. The migrations
+do not import existing lending state. Do not stamp
 a database with an old auth draft; inventory and reconcile it separately.
 Downgrading to `0001_baseline` deletes all auth/RBAC records.
 
@@ -135,9 +140,10 @@ endpoints; money displays as USD with amounts coming from string fields.
 | audit         | `/audit`                             | GET    |
 | clock         | `/clock`                             | GET    |
 | clock         | `/clock/advance`                     | POST   |
+| portfolio     | `/portfolio/summary`                 | GET    |
 | health        | `/health`                            | GET    |
 
-`/api/v1/health` also reports `"db": "ok" | "error"` from a `SELECT 1`; a
+Public `/api/v1/health` reports only status and `"db": "ok" | "error"` from a `SELECT 1`; a
 down database never fails the endpoint.
 
 All money values are `Decimal` internally and serialized as **strings** in

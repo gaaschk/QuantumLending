@@ -17,11 +17,18 @@ from decimal import Decimal
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import clock
 from app.audit import AuditLog
+from app.auth.dependencies import PUBLIC_ASSETS, guard_private_api, require_lending_admin, route_path
+from app.auth.http import AuthHTTPPolicy
+from app.auth.router import router as auth_router
 from app.clock import today
 from app.documents import DocumentService
 from app.events import EventBus
@@ -57,7 +64,30 @@ app = FastAPI(
     version="0.1.0",
     default_response_class=MoneyJSONResponse,
     lifespan=lifespan,
+    dependencies=[Depends(guard_private_api)],
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    redirect_slashes=False,
 )
+app.add_middleware(AuthHTTPPolicy)
+app.include_router(auth_router, prefix="/api/v1")
+lending = APIRouter(prefix="/api/v1", dependencies=[Depends(require_lending_admin)])
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request: Request, exc: RequestValidationError):
+    path = route_path(request.scope)
+    if path == "/api/v1/auth/login":
+        return JSONResponse({"detail": "Invalid email or password"}, status_code=401)
+    if path.startswith(("/api/v1/auth/", "/api/v1/admin/")):
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.exception_handler(SQLAlchemyError)
+async def database_unavailable(_: Request, __: SQLAlchemyError):
+    return JSONResponse({"detail": "Database operation unavailable"}, status_code=503)
 
 # ---------------------------------------------------------------------------
 # Composition root: one store + one bus shared in memory, injectable clock
@@ -144,7 +174,7 @@ class ClockAdvanceRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@app.post("/api/v1/intake/borrowers", tags=["intake"])
+@lending.post("/intake/borrowers", tags=["intake"])
 def create_borrower(req: BorrowerCreate):
     borrower = intake.create_borrower(
         first_name=req.first_name,
@@ -157,7 +187,7 @@ def create_borrower(req: BorrowerCreate):
     return borrower.model_dump(mode="json")
 
 
-@app.post("/api/v1/intake/applications", tags=["intake"])
+@lending.post("/intake/applications", tags=["intake"])
 def submit_application(req: ApplicationCreate):
     application = intake.submit_application(
         borrower_id=req.borrower_id,
@@ -167,7 +197,7 @@ def submit_application(req: ApplicationCreate):
     return application.model_dump(mode="json")
 
 
-@app.get("/api/v1/intake/borrowers", tags=["intake"])
+@lending.get("/intake/borrowers", tags=["intake"])
 def list_borrowers():
     """List borrowers (summary fields, newest last)."""
     return [
@@ -182,7 +212,7 @@ def list_borrowers():
     ]
 
 
-@app.get("/api/v1/intake/applications", tags=["intake"])
+@lending.get("/intake/applications", tags=["intake"])
 def list_applications(borrower_id: Optional[str] = None):
     return [a.model_dump(mode="json") for a in intake.list_applications(borrower_id)]
 
@@ -192,7 +222,7 @@ def list_applications(borrower_id: Optional[str] = None):
 # ---------------------------------------------------------------------------
 
 
-@app.post("/api/v1/underwriting/decide", tags=["underwriting"])
+@lending.post("/underwriting/decide", tags=["underwriting"])
 def decide(req: DecisionRequest):
     application = underwriting.decide(req.application_id)
     return application.model_dump(mode="json")
@@ -203,13 +233,13 @@ def decide(req: DecisionRequest):
 # ---------------------------------------------------------------------------
 
 
-@app.post("/api/v1/origination/originate", tags=["origination"])
+@lending.post("/origination/originate", tags=["origination"])
 def originate(req: OriginateRequest):
     loan = origination.originate(req.application_id)
     return loan.model_dump(mode="json")
 
 
-@app.post("/api/v1/origination/disburse", tags=["origination"])
+@lending.post("/origination/disburse", tags=["origination"])
 def disburse(req: DisburseRequest):
     try:
         loan = origination.disburse(req.loan_id)
@@ -223,25 +253,25 @@ def disburse(req: DisburseRequest):
 # ---------------------------------------------------------------------------
 
 
-@app.post("/api/v1/servicing/payments", tags=["servicing"])
+@lending.post("/servicing/payments", tags=["servicing"])
 def post_payment(req: PaymentRequest):
     payment = servicing.post_payment(req.loan_id, Decimal(req.amount))
     return payment.model_dump(mode="json")
 
 
-@app.post("/api/v1/servicing/payments/missed", tags=["servicing"])
+@lending.post("/servicing/payments/missed", tags=["servicing"])
 def record_missed(req: DisburseRequest):
     payment = servicing.record_missed_payment(req.loan_id)
     return payment.model_dump(mode="json")
 
 
-@app.post("/api/v1/servicing/forbearance", tags=["servicing"])
+@lending.post("/servicing/forbearance", tags=["servicing"])
 def forbearance(req: ForbearanceRequest):
     loan = servicing.place_in_forbearance(req.loan_id, req.until)
     return loan.model_dump(mode="json")
 
 
-@app.get("/api/v1/servicing/loans/{loan_id}", tags=["servicing"])
+@lending.get("/servicing/loans/{loan_id}", tags=["servicing"])
 def get_loan(loan_id: str):
     loan = _store.find_loan(loan_id)
     if loan is None:
@@ -249,7 +279,7 @@ def get_loan(loan_id: str):
     return loan.model_dump(mode="json")
 
 
-@app.get("/api/v1/servicing/loans", tags=["servicing"])
+@lending.get("/servicing/loans", tags=["servicing"])
 def list_loans():
     """List loans with summary fields (borrower name, status, bucket, balance)."""
     result = []
@@ -287,17 +317,17 @@ def list_loans():
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/v1/documents", tags=["documents"])
+@lending.get("/documents", tags=["documents"])
 def list_documents(loan_id: Optional[str] = None):
     return [d.model_dump(mode="json") for d in docsvc.list_documents(loan_id)]
 
 
-@app.get("/api/v1/notifications", tags=["notifications"])
+@lending.get("/notifications", tags=["notifications"])
 def list_notifications(borrower_id: str):
     return [n.model_dump(mode="json") for n in notifications.list_for(borrower_id)]
 
 
-@app.get("/api/v1/audit", tags=["audit"])
+@lending.get("/audit", tags=["audit"])
 def get_audit_log():
     return [
         {
@@ -317,12 +347,12 @@ def get_audit_log():
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/v1/clock", tags=["clock"])
+@lending.get("/clock", tags=["clock"])
 def get_clock():
     return {"today": today().isoformat()}
 
 
-@app.post("/api/v1/clock/advance", tags=["clock"])
+@lending.post("/clock/advance", tags=["clock"])
 def advance_clock(req: ClockAdvanceRequest):
     """Advance the demo clock by *days*; returns the new 'today'.
 
@@ -343,14 +373,15 @@ def advance_clock(req: ClockAdvanceRequest):
 
 @app.get("/api/v1/health", tags=["health"])
 def health():
-    # Phase 1: the database is checked but never fails the endpoint — the
-    # in-memory demo must keep working when PostgreSQL is down.
+    # Operational liveness remains available before login or if PostgreSQL is down.
     from app.db import check_db
 
+    return {"status": "ok", "db": "ok" if check_db() else "error"}
+
+
+@lending.get("/portfolio/summary", tags=["portfolio"])
+def portfolio_summary():
     return {
-        "status": "ok",
-        "db": "ok" if check_db() else "error",
-        "today": today().isoformat(),
         "borrowers": len(_store.borrowers),
         "applications": len(_store.applications),
         "loans": len(_store.loans),
@@ -363,9 +394,19 @@ def health():
 # ---------------------------------------------------------------------------
 # Static frontend (no Node build step)
 # ---------------------------------------------------------------------------
-# Serve the vanilla HTML/JS/CSS UI at "/". Registered last so the /api/v1/*
-# path operations always win (FastAPI path operations take precedence over
-# the mounted static files).
+app.include_router(lending)
+
+# Serve only the browser shell and named assets, never a directory mount.
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "static"
-if _FRONTEND_DIR.is_dir():
-    app.frontend("/", directory=str(_FRONTEND_DIR))
+
+
+def _static_file(file_path: Path):
+    def serve():
+        return FileResponse(file_path)
+    return serve
+
+
+for _url, _name in PUBLIC_ASSETS.items():
+    _asset = _FRONTEND_DIR / _name
+    if _asset.is_file():
+        app.add_api_route(_url, _static_file(_asset), methods=["GET"], include_in_schema=False)
