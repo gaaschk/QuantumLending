@@ -39,3 +39,11 @@ def test_authenticated_tls_invitation_does_not_put_token_in_url(monkeypatch):
 
     monkeypatch.setattr(smtplib, "SMTP_SSL", unavailable)
     assert not mailer.send(recipient, "one-time-token")
+
+
+    def unsupported_encoding(*args, **kwargs):
+        "café".encode("ascii")
+
+    monkeypatch.setattr(SMTP, "login", unsupported_encoding)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", SMTP)
+    assert not mailer.send(recipient, "one-time-token")

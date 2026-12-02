@@ -25,7 +25,7 @@ export async function renderUsers(app, api, identity) {
   const invite = app.querySelector("#invite-user");
   if (invite) bindInvite(app, api);
   const smtp = app.querySelector("#invitation-smtp");
-  if (smtp) bindSMTP(smtp, api);
+  if (smtp) bindSMTP(smtp, api, (enabled) => setInviteEmailEnabled(app, enabled));
   const load = async () => {
     retry.hidden = true;
     error.textContent = "";
@@ -77,7 +77,7 @@ function smtpSection() {
     </details>`;
 }
 
-function bindSMTP(section, api) {
+function bindSMTP(section, api, setEmailEnabled) {
   const form = section.querySelector("form");
   const status = section.querySelector("[role=status]");
   const submit = form.querySelector("button");
@@ -91,18 +91,20 @@ function bindSMTP(section, api) {
     inputs.password.value = "";
     inputs.password.required = !data.has_password;
     form.hidden = !data.editable;
+    setEmailEnabled(data.email_enabled === true);
   };
-  section.addEventListener("toggle", async () => {
-    if (!section.open) return;
+  const load = async () => {
     status.textContent = "Loading email settings…";
     try {
       const data = await api("/admin/invitation-smtp");
       show(data);
       status.textContent = data.editable ? "" : "Ask the server operator to enable credential storage and approve an SMTP relay.";
     } catch {
-      status.textContent = "Could not load email settings.";
+      setEmailEnabled(false);
+      status.textContent = "Could not load email settings. Reload this page to retry.";
     }
-  });
+  };
+  void load();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -115,7 +117,7 @@ function bindSMTP(section, api) {
       status.textContent = "Email settings saved.";
     } catch (err) {
       status.textContent = err.status === 422
-        ? "Check the relay and sender. Enter the password when changing the relay or username."
+        ? "Check the relay and sender. Use printable ASCII credentials and enter the password when changing the relay or username."
         : "Could not save email settings.";
     } finally {
       submit.disabled = false;
@@ -136,7 +138,9 @@ function inviteSection() {
           <div><label for="user-role">Role</label>
             <select id="user-role">${roleOptions("viewer")}</select></div>
         </div>
-        <label><input id="send-invite-email" type="checkbox"> Send invitation by email</label>
+        <label><input id="send-invite-email" type="checkbox" disabled
+          aria-describedby="invite-email-help"> Send invitation by email</label>
+        <p id="invite-email-help">Save usable SMTP settings to enable email. You can still share an invitation token manually.</p>
         <div class="form-actions"><button class="btn btn-primary" type="submit">Create invitation</button></div>
       </form>
       <p id="create-invite-status" role="status"></p>
@@ -149,6 +153,14 @@ function inviteSection() {
         <div class="form-actions"><button class="btn" type="button">Dismiss token</button></div>
       </div>
     </section>`;
+}
+
+function setInviteEmailEnabled(app, enabled) {
+  const checkbox = app.querySelector("#send-invite-email");
+  if (!checkbox) return;
+  if (!enabled) checkbox.checked = false;
+  checkbox.disabled = !enabled;
+  app.querySelector("#invite-email-help").hidden = enabled;
 }
 
 function bindInvite(app, api) {
@@ -186,7 +198,7 @@ function bindInvite(app, api) {
       username.focus();
       return;
     }
-    if (sendEmail.checked) body.send_email = true;
+    if (!sendEmail.disabled && sendEmail.checked) body.send_email = true;
     clearToken();
     button.disabled = true;
     status.textContent = "Creating invitation…";
@@ -209,9 +221,12 @@ function bindInvite(app, api) {
     } catch (err) {
       if (!app.isConnected) return;
       status.textContent = "";
-      error.textContent = body.send_email && err.status === 503
-        ? "Invitation email is unavailable. Uncheck the email option to share a token manually."
-        : mutationError(err.status, "create the invitation");
+      if (body.send_email && err.status === 503) {
+        setInviteEmailEnabled(app, false);
+        error.textContent = "Invitation email is unavailable. Submit again to create a token for manual sharing.";
+      } else {
+        error.textContent = mutationError(err.status, "create the invitation");
+      }
     } finally {
       button.disabled = false;
     }

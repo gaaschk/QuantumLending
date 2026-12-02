@@ -64,10 +64,10 @@ ports. The existing public HTTPS `LOS_AUTH_ORIGIN` is used in the email.
 
 In **User management → Invitation email settings**, admins choose an approved
 relay and save its username, sender address, and password. The app encrypts the
-password in PostgreSQL and never sends it back to the browser. Saved settings
-override the optional legacy `LOS_INVITE_SMTP_HOST`, `_PORT`, `_USERNAME`,
-`_PASSWORD`, and `_FROM` environment configuration. Changes take effect without
-an app restart and do not send email.
+password in PostgreSQL and never sends it back to the browser. Use printable ASCII
+for the relay username and password. Changes take effect without an app restart
+and do not send email. Without usable saved settings, the email option is disabled
+and the API rejects email delivery requests. Manual invitation tokens still work.
 
 Select **Send invitation by email** when creating an invitation. The email
 contains a one-time token as text, not in the link. If the relay's acceptance

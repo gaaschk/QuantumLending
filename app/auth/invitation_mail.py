@@ -35,6 +35,11 @@ def cipher() -> Fernet:
     return Fernet(os.environ.get("LOS_INVITE_SETTINGS_KEY", "").encode("ascii"))
 
 
+def valid_credential(value: str) -> bool:
+    # smtplib's built-in SMTP authentication mechanisms encode credentials as ASCII.
+    return value.isascii() and value.isprintable()
+
+
 @dataclass(frozen=True)
 class InvitationMailer:
     host: str
@@ -46,21 +51,19 @@ class InvitationMailer:
 
     @classmethod
     def configured(cls, db: Session) -> "InvitationMailer":
-        saved = db.get(InvitationSMTPSettings, 1)
-        if saved:
-            host, port, username, sender = saved.host, saved.port, saved.username, saved.sender
-            if f"{host}:{port}" not in relay_allowlist():
-                raise ValueError("Saved relay not approved")
-            password = cipher().decrypt(saved.password_ciphertext.encode("ascii")).decode("utf-8")
-        else:
-            host, username, password, sender = (
-                os.environ.get(f"LOS_INVITE_SMTP_{key}", "")
-                for key in ("HOST", "USERNAME", "PASSWORD", "FROM")
-            )
-            port = int(os.environ.get("LOS_INVITE_SMTP_PORT", "465"))
-        origin = os.environ.get("LOS_AUTH_ORIGIN", "")
-        if not all((host, username, password, sender, origin)):
+        return cls.from_settings(db.get(InvitationSMTPSettings, 1))
+
+    @classmethod
+    def from_settings(cls, saved: InvitationSMTPSettings | None) -> "InvitationMailer":
+        if saved is None or not saved.password_ciphertext:
             raise ValueError("Invitation email is not configured")
+        host, port, username, sender = saved.host, saved.port, saved.username, saved.sender
+        if f"{host}:{port}" not in relay_allowlist():
+            raise ValueError("Saved relay not approved")
+        password = cipher().decrypt(saved.password_ciphertext.encode("ascii")).decode("utf-8")
+        if not (valid_credential(username) and valid_credential(password)):
+            raise ValueError("Invalid SMTP credentials")
+        origin = os.environ.get("LOS_AUTH_ORIGIN", "")
         url = urlsplit(origin)
         if (url.scheme != "https" or not url.hostname or url.username is not None
                 or url.password is not None or url.path or url.query or url.fragment
@@ -85,5 +88,5 @@ class InvitationMailer:
             with smtplib.SMTP_SSL(self.host, self.port, timeout=8, context=ssl.create_default_context()) as smtp:
                 smtp.login(self.username, self.password)
                 return not smtp.send_message(message)
-        except (OSError, smtplib.SMTPException):
+        except (OSError, smtplib.SMTPException, UnicodeError):
             return False

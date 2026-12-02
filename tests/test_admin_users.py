@@ -383,10 +383,23 @@ def test_admin_smtp_settings_and_delivery(db_sessions, monkeypatch, password_has
     invalid = admin.put(route, json={**payload, "extra": password})
     assert invalid.status_code == 422 and password not in invalid.text
 
+    for env_name, field in (("HOST", "host"), ("PORT", "port"), ("USERNAME", "username"),
+                            ("PASSWORD", "password"), ("FROM", "sender")):
+        monkeypatch.setenv(f"LOS_INVITE_SMTP_{env_name}", str(payload[field]))
+    invite = {"email": "invited@example.test", "username": "invited", "role": "viewer", "send_email": True}
+    assert admin.get(route).json()["email_enabled"] is False
+    assert admin.post(_INVITE, json=invite).status_code == 503
+    manual = _invite(admin, username="manual", email="manual@example.test")
+    assert manual.status_code == 201 and manual.json()["token"]
+
+    for field in ("username", "password"):
+        assert admin.put(route, json={**payload, field: "café"}).status_code == 422
+
     saved = admin.put(route, json=payload)
+    assert saved.json()["email_enabled"] is True
     assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
     settings = admin.get(route).json()
-    assert settings["has_password"] and settings["host"] == "smtp.example.test"
+    assert settings["email_enabled"] and settings["has_password"] and settings["host"] == "smtp.example.test"
     assert "password" not in settings and password not in saved.text
     with db_sessions() as db:
         encrypted = db.get(InvitationSMTPSettings, 1).password_ciphertext
@@ -405,13 +418,17 @@ def test_admin_smtp_settings_and_delivery(db_sessions, monkeypatch, password_has
         return recipient.username == "invited"
 
     monkeypatch.setattr(InvitationMailer, "send", fake_send)
-    invite = {"email": "invited@example.test", "username": "invited", "role": "viewer", "send_email": True}
+    with monkeypatch.context() as wrong_key:
+        wrong_key.setenv("LOS_INVITE_SETTINGS_KEY", Fernet.generate_key().decode())
+        assert admin.get(route).json()["email_enabled"] is False
+        assert admin.post(_INVITE, json=invite).status_code == 503
     delivered = admin.post(_INVITE, json=invite)
     assert delivered.status_code == 201 and delivered.json() == {"email_status": "accepted"}
     assert _accept(sent[0]).status_code == 204
     uncertain = admin.post(_INVITE, json={**invite, "email": "other@example.test", "username": "other"})
     assert uncertain.json() == {"token": sent[1], "email_status": "unconfirmed"}
     monkeypatch.setenv("LOS_INVITE_SMTP_ALLOWED_RELAYS", "smtp2.example.test:465")
+    assert admin.get(route).json()["email_enabled"] is False
     unavailable = admin.post(_INVITE, json={**invite, "email": "blocked@example.test", "username": "blocked"})
     assert unavailable.status_code == 503
     assert len(sent) == 2

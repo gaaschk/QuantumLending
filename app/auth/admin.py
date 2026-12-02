@@ -17,7 +17,7 @@ from app.auth.dependencies import (
     CurrentIdentity, get_current_identity, load_current_identity, require_permission,
     require_lending_admin, require_same_origin,
 )
-from app.auth.invitation_mail import InvitationMailer, InvitationSMTPSettings, cipher, relay_allowlist
+from app.auth.invitation_mail import InvitationMailer, InvitationSMTPSettings, cipher, relay_allowlist, valid_credential
 from app.auth.models import User
 from app.auth.passwords import validate_new_password
 from app.db import get_db
@@ -62,6 +62,7 @@ class _SMTPView(BaseModel):
     username: str = ""
     sender: str = ""
     has_password: bool = False
+    email_enabled: bool = False
     allowed_relays: list[str]
     editable: bool
 
@@ -187,6 +188,12 @@ def _smtp_view(settings: InvitationSMTPSettings | None) -> _SMTPView:
         response.username = settings.username
         response.sender = settings.sender
         response.has_password = bool(settings.password_ciphertext)
+        try:
+            InvitationMailer.from_settings(settings)
+        except (HeaderParseError, ValueError, IndexError, InvalidToken):
+            pass
+        else:
+            response.email_enabled = True
     return response
 
 
@@ -226,8 +233,7 @@ def write_invitation_smtp(
     except (HeaderParseError, ValueError, IndexError):
         raise HTTPException(422, "Enter a valid sender email address.") from None
     username = body.username.strip()
-    if (not username or not username.isprintable()
-            or (body.password is not None and not body.password.isprintable())):
+    if not valid_credential(username) or (body.password is not None and not valid_credential(body.password)):
         raise HTTPException(422, "Invalid SMTP credentials.")
     settings = db.get(InvitationSMTPSettings, 1)
     if body.password is None and (
@@ -242,8 +248,10 @@ def write_invitation_smtp(
         settings.password_ciphertext = encryption.encrypt(body.password.encode()).decode("ascii")
     else:
         try:
-            encryption.decrypt(settings.password_ciphertext.encode("ascii"))
-        except InvalidToken:
+            retained = encryption.decrypt(settings.password_ciphertext.encode("ascii")).decode("utf-8")
+            if not valid_credential(retained):
+                raise ValueError
+        except (InvalidToken, ValueError):
             raise HTTPException(422, "Re-enter the SMTP password.") from None
     result = _smtp_view(settings)
     db.commit()
