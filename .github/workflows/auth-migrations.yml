@@ -1,0 +1,63 @@
+name: Auth migration CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/postgres-auth]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: quantumlending
+          # Disposable credentials, valid only inside this CI job.
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: quantumlending_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U quantumlending -d quantumlending_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+
+      - name: Verify upgrade from baseline and no-op retry
+        env:
+          DATABASE_URL: postgresql+psycopg://quantumlending:ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/quantumlending_test
+        run: |
+          python -m scripts.check_migration_head --graph-only
+          python -m scripts.check_migration_head --before-upgrade
+          python -m alembic upgrade 0001_baseline
+          python -m scripts.check_migration_head --expected-current 0001_baseline
+          if python -m scripts.check_migration_head; then
+            echo "Expected baseline database to be rejected by the release head check" >&2
+            exit 1
+          fi
+          python -m scripts.check_migration_head --before-upgrade
+          python -m alembic upgrade head
+          python -m scripts.check_migration_head
+          python -m alembic upgrade head
+          python -m scripts.check_migration_head
+          python -m alembic check
+
+      - name: Run suite against disposable PostgreSQL
+        env:
+          LOS_TEST_DATABASE_URL: postgresql+psycopg://quantumlending:ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/quantumlending_test
+        run: python -m pytest -q
