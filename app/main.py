@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import clock
 from app.audit import AuditLog
+from app.auth.admin import router as admin_router
 from app.auth.dependencies import PUBLIC_ASSETS, guard_private_api, require_lending_admin, route_path
 from app.auth.http import AuthHTTPPolicy
 from app.auth.router import router as auth_router
@@ -72,6 +73,7 @@ app = FastAPI(
 )
 app.add_middleware(AuthHTTPPolicy)
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")
 lending = APIRouter(prefix="/api/v1", dependencies=[Depends(require_lending_admin)])
 
 

@@ -93,11 +93,12 @@ def test_alembic_head_and_tables_after_upgrade(pg_engine):
             )
         ).scalars().all()
         version = conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert version.scalar_one() == "0003_auth_sessions"
+        assert version.scalar_one() == "0004_auth_admin"
     assert set(rows) == {
         "alembic_version", "users", "roles", "permissions",
         "user_roles", "role_permissions",
         "auth_sessions", "auth_login_throttles",
+        "auth_user_invitations", "auth_user_admin_audit",
     }
 
 

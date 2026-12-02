@@ -40,7 +40,7 @@ browser origin (e.g. `https://los.example.com`, no trailing slash). See
 The [auth/RBAC schema](docs/auth-design.md) is installed by Alembic; app startup
 does not migrate, seed, or create credentials. Set `DATABASE_URL` before
 starting the app or running migrations. `python -m alembic current` should report
-`0003_auth_sessions (head)`, and `python -m alembic check` checks for ORM drift.
+`0004_auth_admin (head)`, and `python -m alembic check` checks for ORM drift.
 
 Borrowers, applications, loans/payments, document metadata and notifications
 still use the in-memory store with optional JSON snapshots. Generated documents
@@ -105,8 +105,8 @@ application has already been underwritten and, if approved, originated.
 ## Web UI
 
 The browser UI is served by FastAPI at `/` — no Node build step. Plain
-HTML/CSS + vanilla ES modules under `static/`. After starting the API
-(above), open http://localhost:8000/.
+HTML/CSS + vanilla ES modules under `static/`. After starting the loopback API
+as shown above, open `http://127.0.0.1:8000/`.
 
 Screens: Dashboard (KPIs, loans by status/bucket, recent activity),
 Applications (borrower + application form, decision list), Loans (summary
@@ -123,6 +123,13 @@ endpoints; money displays as USD with amounts coming from string fields.
 
 | Domain        | Endpoint                             | Method |
 |---------------|--------------------------------------|--------|
+| auth          | `/auth/login`                        | POST   |
+| auth          | `/auth/me`                           | GET    |
+| auth          | `/auth/logout`                       | POST   |
+| auth          | `/auth/accept-invitation`            | POST   |
+| staff         | `/admin/users`                       | GET    |
+| staff         | `/admin/invitations`                 | POST   |
+| staff         | `/admin/users/{user_id}`             | PATCH  |
 | intake        | `/intake/borrowers`                  | POST   |
 | intake        | `/intake/borrowers`                  | GET    |
 | intake        | `/intake/applications`               | POST   |
