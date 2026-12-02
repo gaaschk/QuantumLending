@@ -2,6 +2,22 @@
 
 This runbook deploys the FastAPI app from this repository to the home Mac mini over SSH.
 
+## Version tags and releases
+
+Versions use `MAJOR.MINOR.BUILD` with a `v` prefix in Git. Every update to
+`main` (normally a PR merge) creates a build tag, starting at `v0.0.1` if
+there are no version tags. It does not publish a GitHub Release. For squash
+or rebase merges, the tag points to the resulting tip of that update. Keep
+three-part version tags reserved for this workflow.
+
+To publish, wait for the build tag, then open **Actions → CI Release → Run
+workflow**, select `main`, and choose **minor** or **major**. From
+`v1.4.12`, **minor** produces `v1.5.0` and **major** produces
+`v2.0.0`. The workflow tests the selected `main` snapshot and attaches its
+archive to the new release. If `main` advances before tagging, start a new
+release run so you publish the new tip. A release does not deploy the app.
+Use the same run's **Re-run failed jobs** if publishing fails after tagging.
+
 ## Current production topology (as of 2026-12-01)
 
 ```
