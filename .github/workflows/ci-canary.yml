@@ -11,31 +11,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install jq (JSON parsing)
-        run: sudo apt-get update && sudo apt-get install -y jq
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: 3.11
 
-      - name: Get latest release asset URL (tar.gz)
-        id: get_url
+      - name: Download release asset
         run: |
-          ASSETS=$(curl -s https://api.github.com/repos/gaaschk/QuantumLending/releases/latest)
-          URL=$(echo "$ASSETS" | jq -r '.assets[] | select(.name | endswith(".tar.gz")) | .browser_download_url' | head -n 1)
-          echo "RELEASE_ASSET_URL=$URL" >> "$GITHUB_ENV"
-          echo $URL
+          ASSETS_URL=$(curl -s https://api.github.com/repos/gaaschk/QuantumLending/releases/latest | jq -r '.assets[] | select(.name | endswith(".tar.gz")) | .browser_download_url' | head -n 1)
+          echo "RELEASE_ASSET_URL=${ASSETS_URL}" >> $GITHUB_ENV
 
-      - name: Download and extract artifact
-        if: env.RELEASE_ASSET_URL != 'null'
+      - name: Extract artifact
         run: |
           mkdir -p /tmp/canary
           curl -L "$RELEASE_ASSET_URL" -o /tmp/release.tar.gz
           tar -xzf /tmp/release.tar.gz -C /tmp/canary --strip-components=1
 
-      - name: Basic artifact validation
+      - name: Prepare canary environment
         run: |
-          if [ ! -d /tmp/canary ]; then echo 'Canary: artifact not extracted'; exit 1; fi
-          if [ ! -f /tmp/canary/docs/deployment.md ]; then echo 'Canary: deployment.md missing'; exit 1; fi
-          if [ ! -f /tmp/canary/scripts/one_click_deploy.sh ]; then echo 'Canary: one_click_deploy.sh missing'; exit 1; fi
-          echo 'CANARY_OK: artifact contains required files'
+          python -m venv /tmp/canary/venv
+          source /tmp/canary/venv/bin/activate
+          pip install --upgrade pip
+          if [ -f /tmp/canary/requirements.txt ]; then
+            pip install -r /tmp/canary/requirements.txt
+          fi
 
-      - name: Canary smoke placeholder
+      - name: Run canary server
         run: |
-          echo 'Canary smoke test passed'
+          source /tmp/canary/venv/bin/activate
+          uvicorn app.main:app --host 127.0.0.1 --port 8051 --workers 1 --no-proxy-headers &
+          CANARY_PID=$!
+          echo "PID=${CANARY_PID}" > /tmp/canary.pid
+          sleep 8
+          curl -sS http://127.0.0.1:8051/api/v1/health
+          kill $CANARY_PID
+
+      - name: Canary health assertion
+        run: |
+          HEALTH=$(curl -sS http://127.0.0.1:8051/api/v1/health || true)
+          if echo "$HEALTH" | grep -q 'status'; then echo "CANARY: health endpoint returned"; else echo "CANARY: health endpoint failed"; exit 1; fi
