@@ -1,4 +1,4 @@
-"""Fail unless the release has one auth-aware head and PostgreSQL is at it."""
+"""Check the canonical auth migration chain and PostgreSQL's current revision."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 BASELINE = "0001_baseline"
 AUTH = "0002_auth_rbac"
+SESSIONS = "0003_auth_sessions"
+HEAD = "0004_auth_admin"
+LINEAGE = (BASELINE, AUTH, SESSIONS, HEAD)
 
 
 def main() -> None:
@@ -21,22 +24,23 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--graph-only", action="store_true")
     mode.add_argument("--before-upgrade", action="store_true")
-    mode.add_argument("--expected-current", choices=[BASELINE])
+    mode.add_argument("--expected-current", choices=LINEAGE)
     args = parser.parse_args()
 
     script = ScriptDirectory.from_config(Config("alembic.ini"))
     heads = script.get_heads()
-    if len(heads) != 1 or script.get_bases() != [BASELINE]:
-        raise SystemExit(f"Expected one head rooted at {BASELINE}; found {heads}")
+    if heads != [HEAD] or script.get_bases() != [BASELINE]:
+        raise SystemExit(f"Expected one head {HEAD} rooted at {BASELINE}; found {heads}")
     try:
-        auth = script.get_revision(AUTH)
+        chain = tuple((revision.revision, revision.down_revision) for revision in script.walk_revisions())
     except CommandError:
-        raise SystemExit(f"Release is missing {AUTH}") from None
-    if auth is None or auth.revision != AUTH or auth.down_revision != BASELINE:
-        raise SystemExit(f"Expected {AUTH} immediately after {BASELINE}")
+        raise SystemExit("Release migration chain cannot be resolved") from None
+    canonical = tuple(zip(reversed(LINEAGE), reversed((None, *LINEAGE[:-1]))))
+    if chain != canonical:
+        raise SystemExit(f"Expected canonical migration chain: {' -> '.join(LINEAGE)}")
 
     if args.graph_only:
-        print(f"Release migration head: {heads[0]}")
+        print(f"Release migration head: {HEAD}")
         return
 
     if not os.environ.get("DATABASE_URL", "").strip():
@@ -62,12 +66,11 @@ def main() -> None:
         engine.dispose()
 
     if args.before_upgrade:
-        lineage = {revision.revision for revision in script.walk_revisions()}
-        if len(current) > 1 or (current and current[0] not in lineage):
+        if len(current) > 1 or (current and current[0] not in LINEAGE):
             raise SystemExit(f"Refusing to migrate unexpected database revisions: {current}")
         print(f"Verified upgrade input: {current[0] if current else 'empty database'}")
     else:
-        expected = args.expected_current or heads[0]
+        expected = args.expected_current or HEAD
         if current != (expected,):
             raise SystemExit(f"Expected database revision {expected}; found {current}")
         print(f"Verified database revision: {expected}")

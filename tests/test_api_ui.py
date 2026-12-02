@@ -7,7 +7,6 @@ from datetime import date
 from fastapi.testclient import TestClient
 
 from app import clock
-from app.main import app
 
 
 def _make_application(client: TestClient) -> tuple[str, str]:
@@ -34,10 +33,10 @@ def _make_application(client: TestClient) -> tuple[str, str]:
     return borrower_id, r.json()["id"]
 
 
-def test_list_borrowers_endpoint():
+def test_list_borrowers_endpoint(lending_client):
     clock.set_today(date(2026, 2, 1))
     try:
-        client = TestClient(app)
+        client = lending_client
         r = client.get("/api/v1/intake/borrowers")
         assert r.status_code == 200
         before = r.json()
@@ -56,10 +55,10 @@ def test_list_borrowers_endpoint():
         clock.set_today(None)
 
 
-def test_list_loans_endpoint():
+def test_list_loans_endpoint(lending_client):
     clock.set_today(date(2026, 2, 1))
     try:
-        client = TestClient(app)
+        client = lending_client
         _make_application(client)  # auto-originates
 
         r = client.get("/api/v1/servicing/loans")
@@ -80,10 +79,10 @@ def test_list_loans_endpoint():
         clock.set_today(None)
 
 
-def test_clock_get_and_advance():
+def test_clock_get_and_advance(lending_client):
     clock.set_today(date(2026, 3, 10))
     try:
-        client = TestClient(app)
+        client = lending_client
         r = client.get("/api/v1/clock")
         assert r.status_code == 200
         assert r.json()["today"] == "2026-03-10"
@@ -100,11 +99,11 @@ def test_clock_get_and_advance():
         clock.set_today(None)
 
 
-def test_clock_advance_reconciles_delinquency():
+def test_clock_advance_reconciles_delinquency(lending_client):
     """Advancing the clock past a due date escalates a missed-payment loan."""
     clock.set_today(date(2026, 1, 15))
     try:
-        client = TestClient(app)
+        client = lending_client
         _, application_id = _make_application(client)
         loan_id = _find_loan_id(application_id)
 

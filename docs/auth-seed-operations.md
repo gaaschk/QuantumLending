@@ -17,7 +17,8 @@ startup hook, a deployment step, or a password reset command.
 2. Confirm that the reviewed auth migration was applied separately.
    Run `python -m alembic heads`, `python -m alembic current`, and
    `python -m alembic check` against that database. Expect one head on the
-   chain `0001_baseline -> 0002_auth_rbac` and no schema drift. If the database
+   chain `0001_baseline -> 0002_auth_rbac -> 0003_auth_sessions -> 0004_auth_admin`
+   and no schema drift. If the database
    has an unknown or divergent draft revision, stop. Do not stamp it or seed
    over it. Coordinate an approved reconciliation and backup first.
 3. In a trusted credential environment, generate a unique random password
@@ -27,8 +28,7 @@ startup hook, a deployment step, or a password reset command.
    `m=65536,t=3,p=1`. The seed accepts 19,456–262,144 KiB, 2–10 passes, 1–8
    lanes, a 16–32 byte salt, and a 32-byte digest. The caller is responsible
    for generating the hash from the intended password, not merely supplying
-   a string that has the right format. Future login and recovery must verify
-   and produce this PHC format; this seed does not implement login.
+   a string that has the right format. Login verifies this PHC format.
 4. Put the encoded hash in an approved, access-controlled secret store for
    provisioning. Stream just the hash (optionally followed by one newline)
    from that store into stdin. Do not put the password or hash in arguments,
@@ -65,8 +65,7 @@ the older seven-permission draft does not define the baseline.
 | `editor` | `read_users`, `read_permissions` |
 | `viewer` | `read_users`, `read_permissions` |
 
-Editor is intentionally read-only until the user-management API defines and
-enforces which fields and accounts `write_users` can modify. The seed does
+Editor and viewer have read-only staff access and no lending access. The seed does
 not add grants to occupied roles, remove unexpected grants, reactivate
 disabled catalog entries, or alter unrelated roles and permissions.
 
@@ -85,8 +84,7 @@ disabled catalog entries, or alter unrelated roles and permissions.
   status and grants before changing anything. Generate a fresh hash outside
   the database; scope a parameterized, transactional password update to that
   account only, and update `last_password_reset` and `updated_at`. Revoke
-  active sessions and invalidate credential/authorization caches if those
-  services are enabled. Do not unlock, reactivate, restore, or re-grant access
+  active sessions in the same transaction. Do not unlock, reactivate, restore, or re-grant access
   as part of a password change without separate approval.
 - If an identity, grant, or migration history is in dispute, stop and
   investigate. Do not delete accounts, modify grant tables, or downgrade the

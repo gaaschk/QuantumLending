@@ -93,10 +93,12 @@ def test_alembic_head_and_tables_after_upgrade(pg_engine):
             )
         ).scalars().all()
         version = conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert version.scalar_one() == "0002_auth_rbac"
+        assert version.scalar_one() == "0004_auth_admin"
     assert set(rows) == {
         "alembic_version", "users", "roles", "permissions",
         "user_roles", "role_permissions",
+        "auth_sessions", "auth_login_throttles",
+        "auth_user_invitations", "auth_user_admin_audit",
     }
 
 
@@ -124,7 +126,7 @@ def test_database_enforces_auth_contract(pg_engine):
         assert active is True and locked is False
         user = run(insert_user, email="user@example.test", username="user").one().id
         role = run(
-            "INSERT INTO roles (name, created_by_id) VALUES ('editor', :actor) RETURNING id",
+            "INSERT INTO roles (name, created_by_id) VALUES ('constraint-test-role', :actor) RETURNING id",
             actor=actor,
         ).scalar_one()
         permission = run(
@@ -138,7 +140,7 @@ def test_database_enforces_auth_contract(pg_engine):
         run("UPDATE users SET deleted_at = now(), is_active = false WHERE id = :actor", actor=actor)
         rejected("ux_users_email_lower", insert_user, email="ACTOR@example.test", username="new")
         rejected("uq_users_username", insert_user, email="other@example.test", username="user")
-        rejected("uq_roles_name", "INSERT INTO roles (name) VALUES ('editor')")
+        rejected("uq_roles_name", "INSERT INTO roles (name) VALUES ('constraint-test-role')")
         rejected("uq_permissions_name", "INSERT INTO permissions (name) VALUES ('read')")
 
         user_grant = "INSERT INTO user_roles (user_id, role_id) VALUES (:user, :role)"

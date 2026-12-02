@@ -1,0 +1,53 @@
+# Browser sign-in and user management
+
+Open the application at the configured same origin. Sign in with your email and
+password. The browser uses the HttpOnly session cookie; refreshing the page
+restores the session with `/api/v1/auth/me`. Sign out from the header. If the
+server does not confirm sign-out, the UI hides the private screens and offers a
+retry.
+
+- Only administrators see the lending screens and demo clock.
+- Users with `read_users` see User management. Invitations require both
+  `write_users` and `assign_roles`; changing a role requires `assign_roles`,
+  and deactivating or reactivating an account requires `delete_users`.
+- To invite someone, enter their email and username and choose `viewer`,
+  `editor`, or `admin`. Copy the one-time token from the confirmation, share it
+  privately, then dismiss it. The token expires after 24 hours.
+- The recipient opens **Accept an invitation** from the sign-in screen and
+  enters the token and a new password (12–256 characters). They then sign in
+  with the invited email. The token is not part of any URL.
+
+The browser does not persist passwords, the invitation token, or the CSRF token
+in `localStorage` or `sessionStorage`. The CSRF token in the session response is
+kept in memory and sent on authenticated writes. Backend authorization remains
+mandatory, including checks for self-edits, last-administrator changes, and
+account state.
+
+## Browser smoke test
+
+Run from the repository root with Node.js 22+ and Chrome or Chromium:
+
+```sh
+CHROME_BIN=/path/to/chrome node tests/browser_auth.mjs
+```
+
+The test serves the actual static files with a local API contract fixture. It
+uses a disposable browser profile, tests success and failure paths, and prints
+no account fields or tokens.
+
+To use the same browser checks against the real application, run an integrated
+build with a **fresh, disposable** PostgreSQL database. Migrate it, seed the
+RBAC catalog and a synthetic admin, and configure `LOS_AUTH_INSECURE_LOCAL=1`
+and `LOS_AUTH_ORIGIN` for the exact loopback origin. Then run:
+
+```sh
+QL_UI_TEST_URL=http://127.0.0.1:8000 \
+QL_UI_ADMIN_EMAIL='your-synthetic-admin-email' \
+QL_UI_ADMIN_PASSWORD='your-synthetic-admin-password' \
+CHROME_BIN=/path/to/chrome node tests/browser_auth.mjs
+```
+
+Substitute the placeholders with synthetic values (or use the fixture admin
+defaults). This mode creates and updates a fixed synthetic account, so use a
+fresh database for each run. Do not use it against a database with real data.
+In production, use HTTPS and do not enable insecure local mode.

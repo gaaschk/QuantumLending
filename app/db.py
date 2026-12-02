@@ -62,6 +62,7 @@ def make_engine(url: str | None = None, *, poolclass: type[Pool] | None = None) 
         _ensure_psycopg_driver(url) if url else database_url(),
         poolclass=poolclass,
         pool_pre_ping=True,
+        hide_parameters=True,
         connect_args={"connect_timeout": _CONNECT_TIMEOUT_SECONDS},
     )
 

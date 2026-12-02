@@ -1,8 +1,8 @@
 // Dashboard: portfolio counts, loans by status / bucket, recent activity.
 
-import { api, money, badge, escapeHtml, fmtDate } from "./app.js";
+import { money, badge, escapeHtml, fmtDate, pollScreen } from "./app.js";
 
-export async function renderDashboard(app) {
+export async function renderDashboard(app, api) {
   app.innerHTML = `
     <h1>Dashboard</h1>
     <p class="muted small">Portfolio overview on synthetic demo data. Refreshes every 5 seconds.</p>
@@ -35,49 +35,45 @@ export async function renderDashboard(app) {
   `;
 
   const refresh = async () => {
-    try {
-      const [health, loans, audit] = await Promise.all([
-        api("/health"),
-        api("/servicing/loans"),
-        api("/audit"),
-      ]);
-      document.getElementById("kpi-borrowers").textContent = health.borrowers;
-      document.getElementById("kpi-applications").textContent = health.applications;
-      document.getElementById("kpi-loans").textContent = health.loans;
+    const [summary, loans, audit] = await Promise.all([
+      api("/portfolio/summary"),
+      api("/servicing/loans"),
+      api("/audit"),
+    ]);
+    app.querySelector("#kpi-borrowers").textContent = summary.borrowers;
+    app.querySelector("#kpi-applications").textContent = summary.applications;
+    app.querySelector("#kpi-loans").textContent = summary.loans;
 
-      const volume = loans
-        .map((l) => Number.parseFloat(l.amount))
-        .filter((n) => Number.isFinite(n))
-        .reduce((a, b) => a + b, 0);
-      const balance = loans
-        .map((l) => Number.parseFloat(l.balance))
-        .filter((n) => Number.isFinite(n))
-        .reduce((a, b) => a + b, 0);
-      document.getElementById("kpi-volume").textContent = money(volume);
-      document.getElementById("kpi-balance").textContent = money(balance);
+    const volume = loans
+      .map((l) => Number.parseFloat(l.amount))
+      .filter((n) => Number.isFinite(n))
+      .reduce((a, b) => a + b, 0);
+    const balance = loans
+      .map((l) => Number.parseFloat(l.balance))
+      .filter((n) => Number.isFinite(n))
+      .reduce((a, b) => a + b, 0);
+    app.querySelector("#kpi-volume").textContent = money(volume);
+    app.querySelector("#kpi-balance").textContent = money(balance);
 
-      renderCountTable("tbl-status", loans, (l) => l.status);
-      renderCountTable("tbl-bucket", loans, (l) => l.delinquency_bucket);
+    renderCountTable("tbl-status", loans, (l) => l.status);
+    renderCountTable("tbl-bucket", loans, (l) => l.delinquency_bucket);
 
-      const recent = [...audit].reverse().slice(0, 25);
-      const activityTbl = document.getElementById("tbl-activity");
-      activityTbl.innerHTML = recent.length
-        ? `<thead><tr><th>Date</th><th>Actor</th><th>Action</th><th>Subject</th><th>Detail</th></tr></thead>
-           <tbody>${recent
-             .map(
-               (e) => `<tr>
-                 <td>${fmtDate(e.ts)}</td>
-                 <td>${escapeHtml(e.actor)}</td>
-                 <td>${escapeHtml(e.action)}</td>
-                 <td class="small">${escapeHtml(e.subject_type)} ${escapeHtml(e.subject_id)}</td>
-                 <td class="small muted">${escapeHtml(JSON.stringify(e.detail || {}))}</td>
-               </tr>`,
-             )
-             .join("")}</tbody>`
-        : '<tbody><tr><td class="empty">No activity yet</td></tr></tbody>';
-    } catch (err) {
-      // silent on transient errors; next poll retries
-    }
+    const recent = [...audit].reverse().slice(0, 25);
+    const activityTbl = app.querySelector("#tbl-activity");
+    activityTbl.innerHTML = recent.length
+      ? `<thead><tr><th>Date</th><th>Actor</th><th>Action</th><th>Subject</th><th>Detail</th></tr></thead>
+         <tbody>${recent
+           .map(
+             (e) => `<tr>
+               <td>${fmtDate(e.ts)}</td>
+               <td>${escapeHtml(e.actor)}</td>
+               <td>${escapeHtml(e.action)}</td>
+               <td class="small">${escapeHtml(e.subject_type)} ${escapeHtml(e.subject_id)}</td>
+               <td class="small muted">${escapeHtml(JSON.stringify(e.detail || {}))}</td>
+             </tr>`,
+           )
+           .join("")}</tbody>`
+      : '<tbody><tr><td class="empty">No activity yet</td></tr></tbody>';
   };
 
   function renderCountTable(id, loans, keyFn) {
@@ -93,11 +89,10 @@ export async function renderDashboard(app) {
           `<tr><td>${badge(key)}</td><td class="num-cell">${count}</td></tr>`,
       )
       .join("");
-    document.getElementById(id).innerHTML =
+    app.querySelector(`#${id}`).innerHTML =
       `<thead><tr><th>Bucket</th><th class="num-cell">Count</th></tr></thead><tbody>${rows || '<tr><td class="empty" colspan="2">No loans</td></tr>'}</tbody>`;
   }
 
   await refresh();
-  const timer = setInterval(refresh, 5000);
-  app.dataset.timer = timer; // cleared by the router on navigation
+  pollScreen(app, refresh, 5000);
 }

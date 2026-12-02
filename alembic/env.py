@@ -7,7 +7,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import pool
 
-import app.auth.models  # Register auth tables on Base before autogenerate.
+import app.auth.admin_models  # Register auth tables on Base before autogenerate.
+import app.auth.models
+import app.auth.session_models
 from app.db import Base, database_url, make_engine
 
 config = context.config
