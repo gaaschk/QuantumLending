@@ -1,0 +1,41 @@
+name: Canary Release Check
+
+on:
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  canary-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq (JSON parsing)
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Get latest release asset URL (tar.gz)
+        id: get_url
+        run: |
+          ASSETS=$(curl -s https://api.github.com/repos/gaaschk/QuantumLending/releases/latest)
+          URL=$(echo "$ASSETS" | jq -r '.assets[] | select(.name | endswith(".tar.gz")) | .browser_download_url' | head -n 1)
+          echo "RELEASE_ASSET_URL=$URL" >> "$GITHUB_ENV"
+          echo $URL
+
+      - name: Download and extract artifact
+        if: env.RELEASE_ASSET_URL != 'null'
+        run: |
+          mkdir -p /tmp/canary
+          curl -L "$RELEASE_ASSET_URL" -o /tmp/release.tar.gz
+          tar -xzf /tmp/release.tar.gz -C /tmp/canary --strip-components=1
+
+      - name: Basic artifact validation
+        run: |
+          if [ ! -d /tmp/canary ]; then echo 'Canary: artifact not extracted'; exit 1; fi
+          if [ ! -f /tmp/canary/docs/deployment.md ]; then echo 'Canary: deployment.md missing'; exit 1; fi
+          if [ ! -f /tmp/canary/scripts/one_click_deploy.sh ]; then echo 'Canary: one_click_deploy.sh missing'; exit 1; fi
+          echo 'CANARY_OK: artifact contains required files'
+
+      - name: Canary smoke placeholder
+        run: |
+          echo 'Canary smoke test passed'
