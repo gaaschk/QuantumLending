@@ -2,55 +2,121 @@ name: CI Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version component to increment
+        required: true
+        type: choice
+        options:
+          - minor
+          - major
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+# Serialize tag allocation across main updates and manual releases without dropping queued runs.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.run_id || 'quantumlending-version' }}
+  queue: max
 
 jobs:
-  release-artifact:
+  validate-and-package:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    env:
-      PYVER: 3.11
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYVER }}
+          python-version: '3.11'
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
       - name: Run tests
-        run: |
-          pytest -q
+        run: python -m pytest -q
 
-      - name: Build release artifact
-        run: |
-          bash scripts/package_release.sh
+      - name: Build tested archive
+        env:
+          RELEASE_VER: v0.0.0-ci
+        run: bash scripts/package_release.sh
 
-      - name: Create GitHub Release
-        id: create_release
-        uses: actions/create-release@v1
+      - name: Upload tested archive
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          release_name: Release ${{ github.ref_name }}
-          draft: false
-          prerelease: false
+          name: release-archive
+          path: release-v0.0.0-ci.tar.gz
+          if-no-files-found: error
+          overwrite: true
 
-      - name: Upload release asset
-        uses: actions/upload-release-asset@v1
+  tag-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.deleted != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: release-*.tar.gz
-          asset_name: ${{ github.ref_name }}.tar.gz
-          content-type: application/gzip
+          fetch-depth: 0
+
+      - name: Tag main update
+        run: |
+          tag=$(python3 scripts/release_version.py build "$GITHUB_SHA")
+          if [[ -n "$tag" ]]; then
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+            echo "Build version: $tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: validate-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download tested archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-archive
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          tag=$(python3 scripts/release_version.py "$BUMP" "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID")
+          asset="release-$tag.tar.gz"
+          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            main_ref=$(git ls-remote --exit-code origin refs/heads/main)
+            if [[ "${main_ref%%[[:space:]]*}" != "$GITHUB_SHA" ]]; then
+              echo "::error::Main moved while this release was queued or running. Start a new release run on main."
+              exit 1
+            fi
+            git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              tag -a "$tag" "$GITHUB_SHA" -m "QuantumLending release run $GITHUB_RUN_ID"
+            git push origin "refs/tags/$tag"
+          fi
+          mv release-v0.0.0-ci.tar.gz "$asset"
+          if gh release view "$tag" --json isDraft > release-status.json 2>/dev/null; then
+            if jq -e .isDraft release-status.json >/dev/null; then
+              gh release upload "$tag" "$asset" --clobber
+              gh release edit "$tag" --draft=false
+            fi
+          else
+            gh release create "$tag" "$asset" --verify-tag --title "Release $tag" --generate-notes
+          fi
+          echo "Published release: $tag" >> "$GITHUB_STEP_SUMMARY"
