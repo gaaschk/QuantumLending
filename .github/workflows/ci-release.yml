@@ -14,7 +14,6 @@ permissions:
 jobs:
   release-artifact:
     runs-on: ubuntu-latest
-    # Remove explicit PAT usage; use the runner's built-in token
     env:
       PYVER: 3.11
     steps:
@@ -56,12 +55,11 @@ jobs:
           asset_name: ${{ github.ref_name }}.tar.gz
           content-type: application/gzip
 
-      - name: Push release branch (via runner token)
+      - name: Push release branch (via runner, no PAT)
         if: ${{ success() }}
         run: |
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
           git fetch origin
+          git switch -C ci-release-agnostic
           git push -u origin ci-release-agnostic
 
       - name: Create Pull Request
