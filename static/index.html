@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LOS Demo — Student Loan Origination &amp; Servicing</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="__QL_ASSET_PREFIX__/styles.css">
 </head>
 <body>
   <header class="site-header">
     <div class="banner">Synthetic demo data — not a real lender, no real credit checks, no real payments.</div>
     <div class="header-row">
-      <div class="brand">LOS <span class="brand-sub">Loan Origination &amp; Servicing · demo</span></div>
+      <div class="brand">LOS <span class="brand-sub">Loan Origination &amp; Servicing · demo</span> <span class="build-version" id="build-version" aria-label="App version">__QL_RELEASE__</span></div>
       <div class="clock-controls" id="lending-clock" hidden>
         <span class="clock-label">Demo today</span>
         <span id="clock-today" class="clock-value" title="Demo clock">—</span>
@@ -35,6 +35,6 @@
     <p class="loading" role="status">Checking your session…</p>
   </main>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="__QL_ASSET_PREFIX__/app.js"></script>
 </body>
 </html>

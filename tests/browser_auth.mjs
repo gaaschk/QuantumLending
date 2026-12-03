@@ -34,9 +34,14 @@ const fixture = createServer(async (req, res) => {
   };
   if (!path.startsWith("/api/v1/")) {
     try {
-      const file = path === "/" ? "index.html" : path.slice(1);
+      requests.push(`${req.method} ${path}`);
+      const file = path === "/" ? "index.html" : path.replace(/^\/assets\/browser-fixture\//, "/").slice(1);
       if (!/^[a-z.-]+$/.test(file)) return reply(404);
-      const data = await readFile(new URL(file, staticRoot));
+      let data = await readFile(new URL(file, staticRoot));
+      if (file === "index.html") {
+        data = data.toString("utf8").replaceAll("__QL_ASSET_PREFIX__", "/assets/browser-fixture")
+          .replace("__QL_RELEASE__", "v9.8.7");
+      }
       const contentType = { html: "text/html", js: "text/javascript", css: "text/css" }[file.split(".").at(-1)];
       res.writeHead(200, { "Content-Type": contentType || "application/octet-stream" });
       return res.end(data);
@@ -118,6 +123,9 @@ const fixture = createServer(async (req, res) => {
       interest: "250.50", status: "posted" }],
   });
   if (endpoint === "/audit") return reply(200, [
+    { ts: "2026-12-01", actor: "notifications", action: "notification.sent",
+      subject_type: "notification", subject_id: "ntf_demo",
+      detail: { kind: "underwriting_decision", channel: "email", borrower_id: "brw_demo" } },
     { ts: "2026-12-01", actor: "underwriting", action: "application.underwriting",
       subject_type: "application", subject_id: "app_1", detail: {} },
     { ts: "2026-12-02", actor: "servicing", action: "payment.posted",
@@ -235,13 +243,17 @@ try {
   await text("h1", "Dashboard");
   if (!external) {
     await text("#kpi-borrowers", "3");
+    await text("#build-version", "v9.8.7");
+    await text("#tbl-activity", "Kind: Underwriting decision; Channel: email; Borrower ID: brw_demo");
+    assert.equal(requests.includes("GET /app.js"), false);
     const readout = "Amount: $1,250.50; Principal: $1,000.00; Interest: $250.50";
     await text("#tbl-activity tbody tr:first-child td:last-child", readout);
     await text("#tbl-activity tbody tr:first-child td:last-child", "Fees: Not tracked");
     await hash("audit");
     await text("#tbl-audit tbody tr:first-child td:last-child", readout);
     await text("#tbl-audit tbody tr:first-child td:last-child", "Fees: Not tracked");
-    await text("#tbl-audit tbody tr:last-child td:last-child", "No additional details");
+    await text("#tbl-audit", "No additional details");
+    await text("#tbl-audit", "Kind: Underwriting decision; Channel: email; Borrower ID: brw_demo");
     await text("#tbl-audit tbody tr:first-child td:last-child", "<b>demo only</b>");
     assert.equal(await evaluate("document.querySelector('#tbl-audit tbody td b') === null"), true);
     await fill("#audit-q", "principal: $1,000.00");

@@ -12,13 +12,12 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -26,11 +25,12 @@ from sqlalchemy.orm import Session
 
 from app import clock
 from app.auth.admin import router as admin_router
-from app.auth.dependencies import PUBLIC_ASSETS, guard_private_api, require_lending_admin, route_path
+from app.auth.dependencies import guard_private_api, require_lending_admin, route_path
 from app.auth.http import AuthHTTPPolicy
 from app.auth.router import router as auth_router
 from app.clock import today
 from app.json import MoneyJSONResponse
+from app.frontend import PUBLIC_ASSETS, render_shell, static_asset
 from app.db import get_db
 from app.lending_storage import LendingState, portfolio_runtime
 from app.models import LoanStatus
@@ -370,16 +370,7 @@ def portfolio_summary(db: Db):
 app.include_router(lending)
 
 # Serve only the browser shell and named assets, never a directory mount.
-_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "static"
-
-
-def _static_file(file_path: Path):
-    def serve():
-        return FileResponse(file_path)
-    return serve
-
-
+app.add_api_route("/", render_shell, methods=["GET"], include_in_schema=False)
 for _url, _name in PUBLIC_ASSETS.items():
-    _asset = _FRONTEND_DIR / _name
-    if _asset.is_file():
-        app.add_api_route(_url, _static_file(_asset), methods=["GET"], include_in_schema=False)
+    if _url != "/":
+        app.add_api_route(_url, static_asset(_url, _name), methods=["GET"], include_in_schema=False)

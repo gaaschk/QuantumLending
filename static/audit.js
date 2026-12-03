@@ -21,7 +21,7 @@ function detailLabel(key) {
 function detailValue(key, value) {
   if (value == null) return "Not set";
   if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (Array.isArray(value)) return value.map((item) => detailValue("", item)).join(", ") || "None";
+  if (Array.isArray(value)) return value.map((item) => detailValue(key, item)).join(", ") || "None";
   if (typeof value === "object") return formatAuditDetail(value);
   const text = String(value);
   if (amountFields.has(key) && /^-?\d+(\.\d+)?$/.test(text)) return money(text);
