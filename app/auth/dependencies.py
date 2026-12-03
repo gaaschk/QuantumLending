@@ -17,17 +17,12 @@ from starlette.types import Scope
 from app.auth.models import Role, RolePermission, User, UserRole
 from app.auth.session_models import AuthSession
 from app.db import get_db
+from app.frontend import PUBLIC_ASSETS
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
 _ANONYMOUS_AUTH = frozenset({"/api/v1/auth/login", "/api/v1/auth/accept-invitation"})
-PUBLIC_ASSETS = {
-    "/": "index.html",
-    **{f"/{name}": name for name in (
-        "styles.css", "app.js", "auth-ui.js", "users.js", "dashboard.js",
-        "applications.js", "loans.js", "loan.js", "audit.js",
-    )},
-}
+
 
 
 class CurrentIdentity(BaseModel):
