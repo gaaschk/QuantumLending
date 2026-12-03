@@ -40,14 +40,19 @@ browser origin (e.g. `https://los.example.com`, no trailing slash). See
 The [auth/RBAC schema](docs/auth-design.md) is installed by Alembic; app startup
 does not migrate, seed, or create credentials. Set `DATABASE_URL` before
 starting the app or running migrations. `python -m alembic current` should report
-`0005_invitation_smtp (head)`, and `python -m alembic check` checks for ORM drift.
+`0006_lending_state (head)`, and `python -m alembic check` checks for ORM drift.
 
-Borrowers, applications, loans/payments, document metadata and notifications
-still use the in-memory store with optional JSON snapshots. Generated documents
-remain files, and the runtime audit trail remains in memory. The migrations
-do not import existing lending state. Do not stamp
-a database with an old auth draft; inventory and reconcile it separately.
-Downgrading to `0001_baseline` deletes all auth/RBAC records.
+The web service commits borrowers, applications, loans/payments, document text,
+notifications, the lending audit trail, and the demo clock together in PostgreSQL.
+The synthetic portfolio is a single JSONB aggregate protected by a row lock;
+this is for demo workloads, not a production lending ledger. The web service
+does not use shutdown snapshots or generate document files.
+
+The first upgrade from an in-memory release still needs a one-time empty-state
+confirmation. Migration cannot recover that release's process memory; preserve
+any demo work before restarting. After cutover the updater checks PostgreSQL
+readiness instead of requiring empty records. Keep the database backup and
+migration approval steps.
 
 ## Run with Docker Compose
 
@@ -56,9 +61,8 @@ docker compose up --build
 # API available on http://localhost:8050 (host 8050 -> container 8000)
 ```
 
-The `./data` directory is mounted into the container at `/app/data` and holds
-generated documents plus (when `LOS_SNAPSHOT=1`) a JSON snapshot of the
-in-memory stores on shutdown.
+Apply migrations before serving traffic. The standalone CLI demo can still write
+synthetic document files to `./data`; the web service uses PostgreSQL.
 
 ## Run tests
 

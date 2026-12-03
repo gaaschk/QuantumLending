@@ -3,8 +3,8 @@
 Services never call each other directly: they raise domain events and the
 router (see :mod:`app.wiring`) subscribes handlers, which keeps the bounded
 contexts decoupled — the same shape that later becomes real queue consumers.
-Handlers run synchronously in subscription order; an exception is caught and
-logged so one failing listener cannot break the rest of the flow.
+Handlers run synchronously in subscription order. Transactional runtimes
+propagate listener failures so a partially applied flow can roll back.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ class Event:
 
 
 class EventBus:
-    def __init__(self) -> None:
+    def __init__(self, *, strict: bool = False) -> None:
+        self.strict = strict
         self._subs: DefaultDict[str, list[Handler]] = defaultdict(list)
 
     def subscribe(self, event_type: str, handler: Handler) -> None:
@@ -41,6 +42,8 @@ class EventBus:
             try:
                 handler(event)
             except Exception:  # noqa: BLE001 - keep the flow alive per listener
+                if self.strict:
+                    raise
                 log.exception("handler failed for event %s", event_type)
 
     def reset(self) -> None:
