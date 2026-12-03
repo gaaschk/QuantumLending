@@ -293,17 +293,29 @@ def list_notifications(db: Db, borrower_id: str):
 @lending.get("/audit", tags=["audit"])
 def get_audit_log(db: Db):
     with portfolio_runtime(db, write=False) as rt:
-        return [
-            {
-                "ts": str(e.ts),
-                "actor": e.actor,
-                "action": e.action,
-                "subject_type": e.subject_type,
-                "subject_id": e.subject_id,
-                "detail": e.detail,
+        documents = {doc.id: doc for doc in rt.store.documents}
+        notifications = {note.id: note for note in rt.store.notifications}
+        rows = []
+        for entry in rt.audit_log.entries:
+            row = {
+                "ts": str(entry.ts),
+                "actor": entry.actor,
+                "action": entry.action,
+                "subject_type": entry.subject_type,
+                "subject_id": entry.subject_id,
+                "detail": entry.detail,
             }
-            for e in rt.audit_log.entries
-        ]
+            # Look up the exact archived artifact, not the loan's current
+            # terms or the borrower's most recent decision.
+            if entry.action == "document.generated" and entry.subject_type == "document":
+                if doc := documents.get(entry.subject_id):
+                    title, _, body = doc.content.partition("\n")
+                    row["context"] = {"title": title, "text": body.strip()}
+            elif entry.action == "notification.sent" and entry.subject_type == "notification":
+                if note := notifications.get(entry.subject_id):
+                    row["context"] = {"title": note.subject, "text": note.body}
+            rows.append(row)
+        return rows
 
 
 # ---------------------------------------------------------------------------

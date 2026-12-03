@@ -125,7 +125,14 @@ const fixture = createServer(async (req, res) => {
   if (endpoint === "/audit") return reply(200, [
     { ts: "2026-12-01", actor: "notifications", action: "notification.sent",
       subject_type: "notification", subject_id: "ntf_demo",
-      detail: { kind: "underwriting_decision", channel: "email", borrower_id: "brw_demo" } },
+      detail: { kind: "underwriting_decision", channel: "email", borrower_id: "brw_demo" },
+      context: { title: "Your loan was approved", text: "Loan loan_1: $20,000 at 5.50% APR." } },
+    { ts: "2026-12-01", actor: "documents", action: "document.generated",
+      subject_type: "document", subject_id: "doc_demo",
+      detail: { kind: "disclosure", loan_id: "loan_1" },
+      context: { title: "SYNTHETIC DISCLOSURE (demo)", text: "APR 5.50%, term 60 months." } },
+    { ts: "2026-12-01", actor: "documents", action: "document.generated",
+      subject_type: "document", subject_id: "doc_missing", detail: { kind: "disclosure" } },
     { ts: "2026-12-01", actor: "underwriting", action: "application.underwriting",
       subject_type: "application", subject_id: "app_1", detail: {} },
     { ts: "2026-12-02", actor: "servicing", action: "payment.posted",
@@ -244,7 +251,8 @@ try {
   if (!external) {
     await text("#kpi-borrowers", "3");
     await text("#build-version", "v9.8.7");
-    await text("#tbl-activity", "Kind: Underwriting decision; Channel: email; Borrower ID: brw_demo");
+    await text("#tbl-activity", "Simulated notification: Your loan was approved");
+    await text("#tbl-activity", "APR 5.50%, term 60 months");
     assert.equal(requests.includes("GET /app.js"), false);
     const readout = "Amount: $1,250.50; Principal: $1,000.00; Interest: $250.50";
     await text("#tbl-activity tbody tr:first-child td:last-child", readout);
@@ -252,8 +260,10 @@ try {
     await hash("audit");
     await text("#tbl-audit tbody tr:first-child td:last-child", readout);
     await text("#tbl-audit tbody tr:first-child td:last-child", "Fees: Not tracked");
-    await text("#tbl-audit", "No additional details");
-    await text("#tbl-audit", "Kind: Underwriting decision; Channel: email; Borrower ID: brw_demo");
+    await text("#tbl-audit", "Underwriting review started");
+    await text("#tbl-audit", "Simulated notification: Your loan was approved");
+    await text("#tbl-audit", "APR 5.50%, term 60 months");
+    await text("#tbl-audit", "Original document unavailable");
     await text("#tbl-audit tbody tr:first-child td:last-child", "<b>demo only</b>");
     assert.equal(await evaluate("document.querySelector('#tbl-audit tbody td b') === null"), true);
     await fill("#audit-q", "principal: $1,000.00");
