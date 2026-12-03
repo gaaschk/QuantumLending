@@ -111,7 +111,19 @@ const fixture = createServer(async (req, res) => {
   if (session !== admin || denyLending) return reply(403);
   if (endpoint === "/clock" || endpoint === "/clock/advance") return reply(200, { today: "2026-01-01" });
   if (endpoint === "/portfolio/summary") return reply(200, { borrowers: 3, applications: 0, loans: 0 });
-  if (endpoint === "/servicing/loans" || endpoint === "/audit") return reply(200, []);
+  if (endpoint === "/servicing/loans") return reply(200, []);
+  if (endpoint === "/servicing/loans/loan_1") return reply(200, {
+    status: "active", monthly_payment: "1250.50", next_payment_date: "2026-12-30",
+    payments: [{ date: "2026-12-02", amount: "1250.50", principal: "1000.00",
+      interest: "250.50", status: "posted" }],
+  });
+  if (endpoint === "/audit") return reply(200, [
+    { ts: "2026-12-01", actor: "underwriting", action: "application.underwriting",
+      subject_type: "application", subject_id: "app_1", detail: {} },
+    { ts: "2026-12-02", actor: "servicing", action: "payment.posted",
+      subject_type: "loan", subject_id: "loan_1",
+      detail: { amount: "1250.50", principal: "1000.00", interest: "250.50", note: "<b>demo only</b>" } },
+  ]);
   reply(404);
 });
 
@@ -223,6 +235,27 @@ try {
   await text("h1", "Dashboard");
   if (!external) {
     await text("#kpi-borrowers", "3");
+    const readout = "Amount: $1,250.50; Principal: $1,000.00; Interest: $250.50";
+    await text("#tbl-activity tbody tr:first-child td:last-child", readout);
+    await text("#tbl-activity tbody tr:first-child td:last-child", "Fees: Not tracked");
+    await hash("audit");
+    await text("#tbl-audit tbody tr:first-child td:last-child", readout);
+    await text("#tbl-audit tbody tr:first-child td:last-child", "Fees: Not tracked");
+    await text("#tbl-audit tbody tr:last-child td:last-child", "No additional details");
+    await text("#tbl-audit tbody tr:first-child td:last-child", "<b>demo only</b>");
+    assert.equal(await evaluate("document.querySelector('#tbl-audit tbody td b') === null"), true);
+    await fill("#audit-q", "principal: $1,000.00");
+    await evaluate("document.querySelector('#audit-q').dispatchEvent(new Event('input'))");
+    await waitFor(() => evaluate("document.querySelectorAll('#tbl-audit tbody tr').length === 1"), "formatted audit detail search");
+    await hash("loan/loan_1");
+    await shown("[data-tab='payments']");
+    await click("[data-tab='payments']");
+    await text("#loan-tab th:nth-child(3)", "Principal");
+    await text("#loan-tab th:nth-child(4)", "Interest");
+    await text("#loan-tab th:nth-child(5)", "Fees");
+    await text("#loan-tab td:nth-child(3)", "$1,000.00");
+    await text("#loan-tab td:nth-child(4)", "$250.50");
+    await text("#loan-tab td:nth-child(5)", "Not tracked");
     await click("#clock-forward");
     await waitFor(() => requests.includes("POST /clock/advance"), "clock mutation with CSRF");
   }
