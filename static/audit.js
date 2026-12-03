@@ -1,11 +1,49 @@
 // Audit log: filterable table of every recorded state change.
 
-import { escapeHtml, fmtDate, pollScreen, toast } from "./app.js";
+import { escapeHtml, fmtDate, money, pollScreen, toast } from "./app.js";
+
+const amountFields = new Set(["amount", "principal", "interest", "balance", "payment", "expected"]);
+const detailLabels = {
+  rate_percent: "Interest rate",
+  payment: "Monthly payment",
+  expected: "Expected payment",
+  term_months: "Term",
+  band: "Risk band",
+  bucket: "Delinquency",
+  until: "Forbearance until",
+};
+
+function detailLabel(key) {
+  const words = key.replaceAll("_", " ").replace(/\bid\b/g, "ID");
+  return Object.hasOwn(detailLabels, key) ? detailLabels[key] : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function detailValue(key, value) {
+  if (value == null) return "Not set";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) return value.map((item) => detailValue("", item)).join(", ") || "None";
+  if (typeof value === "object") return formatAuditDetail(value);
+  const text = String(value);
+  if (amountFields.has(key) && /^-?\d+(\.\d+)?$/.test(text)) return money(text);
+  if (key === "rate_percent" && /^\d+(\.\d+)?$/.test(text)) return `${text}%`;
+  if (key === "term_months") return `${text} months`;
+  if (key === "bucket" && /^d\d+$/.test(text)) return `${text.slice(1)}+ days past due`;
+  if (key === "kind") return detailLabel(text);
+  return text;
+}
+
+export function formatAuditDetail(detail) {
+  if (detail == null || detail === "") return "No additional details";
+  if (typeof detail !== "object" || Array.isArray(detail)) return detailValue("", detail);
+  return Object.entries(detail)
+    .map(([key, value]) => `${detailLabel(key)}: ${detailValue(key, value)}`)
+    .join("; ") || "No additional details";
+}
 
 export async function renderAudit(app, api) {
   app.innerHTML = `
     <h1>Audit log</h1>
-    <p class="muted small">Every state change recorded by the in-memory audit log (newest first).</p>
+    <p class="muted small">Recorded lending activity (newest first).</p>
 
     <div class="section">
       <div class="filter-bar">
@@ -45,7 +83,7 @@ export async function renderAudit(app, api) {
       .filter((e) => {
         if (actor && e.actor !== actor) return false;
         if (!q) return true;
-        return `${e.ts} ${e.actor} ${e.action} ${e.subject_type} ${e.subject_id} ${JSON.stringify(e.detail || {})}`
+        return `${e.ts} ${e.actor} ${e.action} ${e.subject_type} ${e.subject_id} ${formatAuditDetail(e.detail)} ${JSON.stringify(e.detail || {})}`
           .toLowerCase()
           .includes(q);
       })
@@ -61,7 +99,7 @@ export async function renderAudit(app, api) {
                <td>${escapeHtml(e.actor)}</td>
                <td>${escapeHtml(e.action)}</td>
                <td class="small">${escapeHtml(e.subject_type)} ${escapeHtml(e.subject_id)}</td>
-               <td class="small muted">${escapeHtml(JSON.stringify(e.detail || {}))}</td>
+               <td class="small muted">${escapeHtml(formatAuditDetail(e.detail))}</td>
              </tr>`,
            )
            .join("")}</tbody>`
