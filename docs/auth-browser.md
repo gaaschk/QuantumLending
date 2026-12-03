@@ -72,3 +72,10 @@ and the API rejects email delivery requests. Manual invitation tokens still work
 Select **Send invitation by email** when creating an invitation. The email
 contains a one-time token as text, not in the link. If the relay's acceptance
 cannot be confirmed, the same token is shown for private manual delivery.
+
+The **Invitations** list in User Management shows earlier invites without exposing
+their tokens. **Resend email** works for pending or expired invitations. It
+sends to the original address with the original role, invalidates the earlier
+token, and gives the new token 24 hours. If the mail server does not confirm
+acceptance, the UI shows the new token for private manual sharing. Accepted
+or revoked invitations cannot be resent.

@@ -314,3 +314,6 @@ pre.dump {
   overflow: auto;
   font-size: 0.8rem;
 }
+
+.invite-email-option { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.invite-email-option input[type=checkbox] { width: auto; margin: 0; }

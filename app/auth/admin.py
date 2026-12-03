@@ -1,5 +1,6 @@
 """Same-origin user management and staff invitation endpoints."""
 
+from datetime import datetime
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 import json
@@ -8,14 +9,15 @@ from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from app.auth import admin_service as service
+from app.auth.admin_models import UserInvitation
 from app.auth.dependencies import (
     CurrentIdentity, get_current_identity, load_current_identity, require_permission,
-    require_lending_admin, require_same_origin,
+    require_lending_admin, require_same_origin, utc_now,
 )
 from app.auth.invitation_mail import InvitationMailer, InvitationSMTPSettings, cipher, relay_allowlist, valid_credential
 from app.auth.models import User
@@ -44,6 +46,21 @@ class _UserList(BaseModel):
 class _InvitationToken(BaseModel):
     token: str | None = None
     email_status: Literal["accepted", "unconfirmed"] | None = None
+
+
+class _InvitationSummary(BaseModel):
+    id: UUID
+    email: str
+    username: str
+    role: str | None
+    created_at: datetime
+    expires_at: datetime
+    status: Literal["pending", "accepted", "expired", "revoked"]
+
+
+class _InvitationList(BaseModel):
+    invitations: list[_InvitationSummary]
+    has_more: bool
 
 
 class _SMTPWrite(BaseModel):
@@ -259,6 +276,64 @@ def write_invitation_smtp(
     return result
 
 
+@router.get("/admin/invitations")
+def list_invitations(
+    db: Db, response: Response,
+    _: Annotated[CurrentIdentity, Depends(require_permission(*_PROVISION_PERMISSIONS))],
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> _InvitationList:
+    response.headers.update(_NO_STORE)
+    now = utc_now()
+    records = service.invitation_history(db, offset, limit + 1)
+    invitations = []
+    for record in records[:limit]:
+        if record["consumed_at"] is not None:
+            status = "accepted"
+        elif record["revoked_at"] is not None:
+            status = "revoked"
+        else:
+            status = "expired" if record["expires_at"] <= now else "pending"
+        invitations.append(_InvitationSummary.model_validate(dict(record, status=status)))
+    return _InvitationList(invitations=invitations, has_more=len(records) > limit)
+
+
+def _invitation_delivery(db: Session, email: str) -> tuple[InvitationMailer, Address]:
+    try:
+        recipient = Address(addr_spec=email)
+        if not recipient.username or not recipient.domain:
+            raise ValueError
+    except (HeaderParseError, ValueError, IndexError):
+        raise HTTPException(422, "Invalid invitation email address.") from None
+    try:
+        return InvitationMailer.configured(db), recipient
+    except (HeaderParseError, ValueError, IndexError, InvalidToken):
+        raise HTTPException(503, "Invitation email is not configured.") from None
+
+
+def _deliver_invitation(mailer: InvitationMailer, recipient: Address, token: str) -> _InvitationToken:
+    if mailer.send(recipient, token):
+        return _InvitationToken(email_status="accepted")
+    return _InvitationToken(token=token, email_status="unconfirmed")
+
+
+@router.post(
+    "/admin/invitations/{invitation_id}/resend", response_model_exclude_none=True,
+)
+def resend_invitation(
+    invitation_id: UUID, db: Db, request: Request, response: Response,
+    actor: Annotated[CurrentIdentity, Depends(require_permission(*_PROVISION_PERMISSIONS))],
+) -> _InvitationToken:
+    _authorize_write(request, db, actor, set(_PROVISION_PERMISSIONS))
+    invitation = db.get(UserInvitation, invitation_id)
+    if invitation is None:
+        raise HTTPException(404, "Invitation not found.")
+    mailer, recipient = _invitation_delivery(db, invitation.email)
+    token = service.resend_invitation(db, actor.id, invitation)
+    response.headers.update(_NO_STORE)
+    return _deliver_invitation(mailer, recipient, token)
+
+
 @router.post(
     "/admin/invitations", status_code=201, response_model_exclude_none=True,
     openapi_extra=_json_body_schema(_InvitationCreate),
@@ -269,27 +344,12 @@ def create_invitation(
     body: Annotated[_InvitationCreate, Depends(_invitation_create_body)],
 ) -> _InvitationToken:
     _authorize_write(request, db, actor, set(_PROVISION_PERMISSIONS))
-    mailer = None
-    if body.send_email:
-        try:
-            recipient = Address(addr_spec=body.email)
-            if not recipient.username or not recipient.domain:
-                raise ValueError
-        except (HeaderParseError, ValueError, IndexError):
-            raise HTTPException(422, "Invalid invitation email address.") from None
-        try:
-            mailer = InvitationMailer.configured(db)
-        except (HeaderParseError, ValueError, IndexError, InvalidToken):
-            raise HTTPException(503, "Invitation email is not configured.") from None
+    delivery = _invitation_delivery(db, body.email) if body.send_email else None
     response.headers.update(_NO_STORE)
     token = service.create_invitation(
         db, actor.id, email=body.email, username=body.username, role_name=body.role,
     )
-    if mailer is None:
-        return _InvitationToken(token=token)
-    if mailer.send(recipient, token):
-        return _InvitationToken(email_status="accepted")
-    return _InvitationToken(token=token, email_status="unconfirmed")
+    return _deliver_invitation(*delivery, token) if delivery else _InvitationToken(token=token)
 
 
 @router.post(
