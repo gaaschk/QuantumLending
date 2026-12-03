@@ -119,3 +119,25 @@ def test_clock_advance_reconciles_delinquency(lending_client):
         assert r.json()["delinquency_days"] >= 14
     finally:
         clock.set_today(None)
+
+
+def test_audit_hydrates_exact_saved_notifications_and_documents(lending_client):
+    borrower_id, application_id = _make_application(lending_client)
+    loan = next(row for row in lending_client.get("/api/v1/servicing/loans").json()
+                if row["application_id"] == application_id)
+    docs = lending_client.get("/api/v1/documents", params={"loan_id": loan["id"]}).json()
+    notes = lending_client.get("/api/v1/notifications", params={"borrower_id": borrower_id}).json()
+    resp = lending_client.get("/api/v1/audit")
+    assert resp.status_code == 200
+    by_subject = {row["subject_id"]: row for row in resp.json()}
+    assert {doc["kind"] for doc in docs} == {"disclosure", "promissory_note"}
+    for doc in docs:
+        row = by_subject[doc["id"]]
+        title, body = doc["content"].split("\n", 1)
+        assert row["context"] == {"title": title, "text": body}
+        assert row["detail"]["kind"] == doc["kind"]
+        assert f"{loan['term_months']} months" in body
+    note = next(n for n in notes if n["kind"] == "underwriting_decision")
+    row = by_subject[note["id"]]
+    assert row["context"] == {"title": "Your loan was approved", "text": note["body"]}
+    assert row["detail"] == {"kind": "underwriting_decision", "channel": "email", "borrower_id": borrower_id}

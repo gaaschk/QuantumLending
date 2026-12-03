@@ -40,7 +40,23 @@ function formatAuditDetail(detail) {
     .join("; ") || "No additional details";
 }
 
-export function formatAuditEntryDetail({ action, detail }) {
+export function formatAuditEntryDetail({ action, detail, context }) {
+  if (action === "notification.sent" || action === "document.generated") {
+    if (context?.title || context?.text) {
+      const prefix = action === "notification.sent" ? "Simulated notification" : "Generated document";
+      const content = [context.title, context.text].filter(Boolean).join(": ").replace(/\s+/g, " ").trim();
+      return `${prefix}: ${content}`;
+    }
+    const missing = action === "notification.sent" ? "Original message unavailable" : "Original document unavailable";
+    return detail && Object.keys(detail).length ? `${missing}. ${formatAuditDetail(detail)}` : missing;
+  }
+  if (action === "application.approved" || action === "application.declined") {
+    const outcome = action.endsWith(".approved") ? "Application approved" : "Application declined";
+    return detail && Object.keys(detail).length ? `${outcome}. ${formatAuditDetail(detail)}` : outcome;
+  }
+  if (action === "application.underwriting" && (!detail || !Object.keys(detail).length)) {
+    return "Underwriting review started";
+  }
   if (action === "payment.posted" && detail && typeof detail === "object" && !Array.isArray(detail)) {
     return formatAuditDetail({ ...detail, fees: detail.fees ?? "Not tracked" });
   }
