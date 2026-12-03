@@ -1,7 +1,7 @@
 // Dashboard: portfolio counts, loans by status / bucket, recent activity.
 
 import { money, badge, escapeHtml, fmtDate, pollScreen } from "./app.js";
-import { formatAuditDetail } from "./audit.js";
+import { formatAuditEntryDetail } from "./audit.js";
 
 export async function renderDashboard(app, api) {
   app.innerHTML = `
@@ -70,7 +70,7 @@ export async function renderDashboard(app, api) {
                <td>${escapeHtml(e.actor)}</td>
                <td>${escapeHtml(e.action)}</td>
                <td class="small">${escapeHtml(e.subject_type)} ${escapeHtml(e.subject_id)}</td>
-               <td class="small muted">${escapeHtml(formatAuditDetail(e.detail))}</td>
+               <td class="small muted">${escapeHtml(formatAuditEntryDetail(e))}</td>
              </tr>`,
            )
            .join("")}</tbody>`

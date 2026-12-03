@@ -172,7 +172,7 @@ export async function renderLoanDetail(app, api, loanId) {
         const payments = [...(loan.payments ?? [])].reverse();
         tabEl.innerHTML = payments.length
           ? `<table><thead><tr><th>Date</th><th class="money">Amount</th>
-               <th class="money">Principal</th><th class="money">Interest</th><th>Status</th></tr></thead>
+               <th class="money">Principal</th><th class="money">Interest</th><th class="money">Fees</th><th>Status</th></tr></thead>
              <tbody>${payments
                .map(
                  (p) => `<tr>
@@ -180,6 +180,7 @@ export async function renderLoanDetail(app, api, loanId) {
                    <td class="money">${money(p.amount)}</td>
                    <td class="money">${money(p.principal)}</td>
                    <td class="money">${money(p.interest)}</td>
+                   <td class="money">${p.fees == null ? "Not tracked" : money(p.fees)}</td>
                    <td>${badge(p.status)}</td>
                  </tr>`,
                )

@@ -2,7 +2,7 @@
 
 import { escapeHtml, fmtDate, money, pollScreen, toast } from "./app.js";
 
-const amountFields = new Set(["amount", "principal", "interest", "balance", "payment", "expected"]);
+const amountFields = new Set(["amount", "principal", "interest", "balance", "payment", "expected", "fees"]);
 const detailLabels = {
   rate_percent: "Interest rate",
   payment: "Monthly payment",
@@ -32,12 +32,19 @@ function detailValue(key, value) {
   return text;
 }
 
-export function formatAuditDetail(detail) {
+function formatAuditDetail(detail) {
   if (detail == null || detail === "") return "No additional details";
   if (typeof detail !== "object" || Array.isArray(detail)) return detailValue("", detail);
   return Object.entries(detail)
     .map(([key, value]) => `${detailLabel(key)}: ${detailValue(key, value)}`)
     .join("; ") || "No additional details";
+}
+
+export function formatAuditEntryDetail({ action, detail }) {
+  if (action === "payment.posted" && detail && typeof detail === "object" && !Array.isArray(detail)) {
+    return formatAuditDetail({ ...detail, fees: detail.fees ?? "Not tracked" });
+  }
+  return formatAuditDetail(detail);
 }
 
 export async function renderAudit(app, api) {
@@ -83,7 +90,7 @@ export async function renderAudit(app, api) {
       .filter((e) => {
         if (actor && e.actor !== actor) return false;
         if (!q) return true;
-        return `${e.ts} ${e.actor} ${e.action} ${e.subject_type} ${e.subject_id} ${formatAuditDetail(e.detail)} ${JSON.stringify(e.detail || {})}`
+        return `${e.ts} ${e.actor} ${e.action} ${e.subject_type} ${e.subject_id} ${formatAuditEntryDetail(e)} ${JSON.stringify(e.detail || {})}`
           .toLowerCase()
           .includes(q);
       })
@@ -99,7 +106,7 @@ export async function renderAudit(app, api) {
                <td>${escapeHtml(e.actor)}</td>
                <td>${escapeHtml(e.action)}</td>
                <td class="small">${escapeHtml(e.subject_type)} ${escapeHtml(e.subject_id)}</td>
-               <td class="small muted">${escapeHtml(formatAuditDetail(e.detail))}</td>
+               <td class="small muted">${escapeHtml(formatAuditEntryDetail(e))}</td>
              </tr>`,
            )
            .join("")}</tbody>`
