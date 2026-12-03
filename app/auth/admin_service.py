@@ -92,6 +92,48 @@ def create_invitation(
     return token
 
 
+def invitation_history(db: Session, offset: int, limit: int):
+    return db.execute(
+        select(
+            UserInvitation.id, UserInvitation.email, UserInvitation.username,
+            Role.name.label("role"), UserInvitation.created_at, UserInvitation.expires_at,
+            UserInvitation.consumed_at, UserInvitation.revoked_at,
+        ).outerjoin(Role, Role.id == UserInvitation.role_id)
+        .order_by(UserInvitation.created_at.desc(), UserInvitation.id.desc())
+        .offset(offset).limit(limit)
+    ).mappings().all()
+
+
+def resend_invitation(db: Session, actor_id: UUID, invite: UserInvitation) -> str:
+    now = utc_now()
+    if invite.consumed_at is not None or invite.revoked_at is not None:
+        raise HTTPException(409, "Only pending or expired invitations can be resent.")
+    role = db.get(Role, invite.role_id) if invite.role_id is not None else None
+    if role is None or not role.is_active or role.name not in _BUILTIN_ROLES:
+        raise HTTPException(409, "The original role is no longer available.")
+    if not _can_provision(db, invite.created_by_id):
+        raise HTTPException(409, "The original issuer no longer has permission. Create a new invitation.")
+    identity_fields = or_(UserInvitation.email == invite.email, UserInvitation.username == invite.username)
+    if db.scalar(select(User.id).where(
+        or_(func.lower(User.email) == invite.email, User.username == invite.username)
+    ).limit(1)) is not None or db.scalar(select(UserInvitation.id).where(
+        UserInvitation.id != invite.id, *_live_invitation(now), identity_fields,
+    ).limit(1)) is not None:
+        raise HTTPException(409, "An account or another active invitation uses this email or username.")
+    if db.scalar(select(UserAdminAudit.id).where(
+        UserAdminAudit.target_id == invite.id, UserAdminAudit.action == "invitation_resent",
+        UserAdminAudit.created_at >= now - timedelta(minutes=1),
+    ).limit(1)) is not None:
+        raise HTTPException(429, "Please wait a minute before resending this invitation.")
+
+    token = token_urlsafe(32)
+    invite.token_hash = sha256(token.encode("ascii")).hexdigest()
+    invite.expires_at = now + _INVITE_LIFETIME
+    _audit(db, actor_id, invite.id, "invitation_resent", role=role.name)
+    db.commit()
+    return token
+
+
 def _can_provision(db: Session, user_id: UUID) -> bool:
     names = set(db.scalars(
         select(Permission.name).select_from(User)

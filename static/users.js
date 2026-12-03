@@ -9,7 +9,7 @@ export async function renderUsers(app, api, identity) {
   app.innerHTML = `
     <h1>User management</h1>
     ${identity.roles.includes("admin") ? smtpSection() : ""}
-    ${has("write_users") && has("assign_roles") ? inviteSection() : ""}
+    ${has("write_users") && has("assign_roles") ? inviteSection() + invitationHistorySection() : ""}
     <section class="section">
       <h2>Users</h2>
       <p id="users-status" role="status">Loading users…</p>
@@ -23,7 +23,11 @@ export async function renderUsers(app, api, identity) {
   const error = app.querySelector("#users-error");
   const retry = app.querySelector("#retry-users");
   const invite = app.querySelector("#invite-user");
-  if (invite) bindInvite(app, api);
+  if (invite) {
+    const reloadInvitations = bindInvitationHistory(app, api);
+    bindInvite(app, api, reloadInvitations);
+    void reloadInvitations();
+  }
   const smtp = app.querySelector("#invitation-smtp");
   if (smtp) bindSMTP(smtp, api, (enabled) => setInviteEmailEnabled(app, enabled));
   const load = async () => {
@@ -138,7 +142,7 @@ function inviteSection() {
           <div><label for="user-role">Role</label>
             <select id="user-role">${roleOptions("viewer")}</select></div>
         </div>
-        <label><input id="send-invite-email" type="checkbox" disabled
+        <label class="invite-email-option"><input id="send-invite-email" type="checkbox" disabled
           aria-describedby="invite-email-help"> Send invitation by email</label>
         <p id="invite-email-help">Save usable SMTP settings to enable email. You can still share an invitation token manually.</p>
         <div class="form-actions"><button class="btn btn-primary" type="submit">Create invitation</button></div>
@@ -155,15 +159,144 @@ function inviteSection() {
     </section>`;
 }
 
+function invitationHistorySection() {
+  return `
+    <section class="section" id="invitation-history">
+      <h2>Invitations</h2>
+      <p id="resend-email-help">Save SMTP settings to enable resending.</p>
+      <p data-invite-list-status role="status"></p>
+      <p data-invite-action-status role="status"></p>
+      <div data-resend-result hidden>
+        <label for="resent-token">One-time token for private sharing</label>
+        <input id="resent-token" readonly autocomplete="off" spellcheck="false">
+        <button class="btn" type="button" data-dismiss-resend>Dismiss token</button>
+      </div>
+      <div class="table-wrap" data-invite-rows></div>
+      <div class="form-actions">
+        <button class="btn" type="button" data-invite-prev disabled>Previous</button>
+        <button class="btn" type="button" data-invite-next disabled>Next</button>
+        <button class="btn" type="button" data-invite-refresh>Refresh</button>
+      </div>
+    </section>`;
+}
+
+function bindInvitationHistory(app, api) {
+  const section = app.querySelector("#invitation-history");
+  const find = (sel) => section.querySelector(sel);
+  const status = find("[data-invite-list-status]");
+  const actionStatus = find("[data-invite-action-status]");
+  const rows = find("[data-invite-rows]");
+  const prev = find("[data-invite-prev]");
+  const next = find("[data-invite-next]");
+  const result = find("[data-resend-result]");
+  const token = find("#resent-token");
+  const sendEmail = app.querySelector("#send-invite-email");
+  const date = (value) => new Date(value).toLocaleString();
+  const clearToken = () => { token.value = ""; result.hidden = true; };
+  let offset = 0;
+  let revision = 0;
+  let sending = false;
+  const size = 25;
+  find("[data-dismiss-resend]").addEventListener("click", clearToken);
+
+  async function resend(item, button) {
+    if (sending || sendEmail.disabled) return;
+    if (!window.confirm(`Send a new invitation to ${item.email}? The previous token will stop working.`)) return;
+    sending = true;
+    button.disabled = true;
+    clearToken();
+    actionStatus.textContent = "Resending invitation…";
+    try {
+      const data = await api(`/admin/invitations/${encodeURIComponent(item.id)}/resend`, { method: "POST" });
+      const created = app.querySelector(".invite-result");
+      if (created.dataset.email === item.email && created.dataset.username === item.username) {
+        app.querySelector("#created-token").value = "";
+        created.hidden = true;
+      }
+      if (data.email_status === "accepted") {
+        actionStatus.textContent = "Invitation accepted by the mail server.";
+      } else {
+        token.value = data.token;
+        result.hidden = false;
+        actionStatus.textContent = "Email delivery could not be confirmed. You can share this new token privately.";
+        token.focus();
+        token.select();
+      }
+      await load();
+    } catch (err) {
+      if (err.status === 503) setInviteEmailEnabled(app, false);
+      actionStatus.textContent = ({
+        404: "Invitation no longer exists. Refresh the list.",
+        409: "This invitation can no longer be resent. Refresh the list or create a new invitation.",
+        429: "Wait a minute before resending this invitation again.",
+        503: "Invitation email is unavailable. Check the SMTP settings.",
+      })[err.status] || mutationError(err.status, "resend the invitation");
+    } finally {
+      sending = false;
+      button.disabled = sendEmail.disabled;
+    }
+  }
+
+  async function load(firstPage = false) {
+    if (firstPage) offset = 0;
+    const request = ++revision;
+    status.textContent = "Loading invitations…";
+    prev.disabled = next.disabled = true;
+    rows.replaceChildren();
+    try {
+      const { invitations, has_more } = await api(`/admin/invitations?offset=${offset}&limit=${size}`);
+      if (request !== revision) return;
+      prev.disabled = offset === 0;
+      next.disabled = !has_more;
+      status.textContent = invitations.length ? "" : "No invitations found.";
+      if (!invitations.length) return;
+      rows.innerHTML = `<table aria-label="Invitations"><thead><tr>
+        <th scope="col">Email</th><th scope="col">Username</th><th scope="col">Role</th>
+        <th scope="col">Status</th><th scope="col">Created</th><th scope="col">Expires</th>
+        <th scope="col">Actions</th></tr></thead><tbody></tbody></table>`;
+      const tbody = rows.querySelector("tbody");
+      for (const item of invitations) {
+        const row = document.createElement("tr");
+        row.innerHTML = `<td>${escapeHtml(item.email)}</td><td>${escapeHtml(item.username)}</td>
+          <td>${escapeHtml(item.role || "Unavailable")}</td><td>${escapeHtml(item.status)}</td>
+          <td>${escapeHtml(date(item.created_at))}</td><td>${escapeHtml(date(item.expires_at))}</td><td></td>`;
+        if (item.role && ["pending", "expired"].includes(item.status)) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "btn";
+          button.textContent = "Resend email";
+          button.setAttribute("data-resend-invite", "");
+          button.setAttribute("aria-label", `Resend email to ${item.email}`);
+          button.disabled = sendEmail.disabled;
+          button.addEventListener("click", () => resend(item, button));
+          row.lastElementChild.append(button);
+        }
+        tbody.append(row);
+      }
+    } catch {
+      if (request === revision) {
+        status.textContent = "Could not load invitations. Click Refresh to try again.";
+        prev.disabled = offset === 0;
+      }
+    }
+  }
+  prev.addEventListener("click", () => { offset = Math.max(0, offset - size); void load(); });
+  next.addEventListener("click", () => { offset += size; void load(); });
+  find("[data-invite-refresh]").addEventListener("click", () => void load());
+  return load;
+}
+
 function setInviteEmailEnabled(app, enabled) {
   const checkbox = app.querySelector("#send-invite-email");
   if (!checkbox) return;
   if (!enabled) checkbox.checked = false;
   checkbox.disabled = !enabled;
   app.querySelector("#invite-email-help").hidden = enabled;
+  for (const button of app.querySelectorAll("[data-resend-invite]")) button.disabled = !enabled;
+  app.querySelector("#resend-email-help").hidden = enabled;
 }
 
-function bindInvite(app, api) {
+function bindInvite(app, api, reloadInvitations) {
   const form = app.querySelector("#invite-form");
   const button = form.querySelector("button");
   const email = app.querySelector("#user-email");
@@ -204,6 +337,7 @@ function bindInvite(app, api) {
     status.textContent = "Creating invitation…";
     try {
       const data = await api("/admin/invitations", { method: "POST", body });
+      void reloadInvitations(true);
       if (data?.email_status === "accepted") {
         form.reset();
         status.textContent = "Invitation accepted by the mail server.";
@@ -211,6 +345,8 @@ function bindInvite(app, api) {
       }
       if (typeof data?.token !== "string" || !data.token) throw new Error("Invalid invitation response");
       form.reset();
+      result.dataset.email = body.email.toLowerCase();
+      result.dataset.username = body.username;
       token.value = data.token;
       result.hidden = false;
       status.textContent = data.email_status === "unconfirmed"

@@ -432,3 +432,77 @@ def test_admin_smtp_settings_and_delivery(db_sessions, monkeypatch, password_has
     unavailable = admin.post(_INVITE, json={**invite, "email": "blocked@example.test", "username": "blocked"})
     assert unavailable.status_code == 503
     assert len(sent) == 2
+
+
+def test_invitation_history_and_resend(db_sessions, monkeypatch, password_hash):
+    from types import SimpleNamespace
+    from app.auth.invitation_mail import InvitationMailer
+
+    admin = _login("admin")
+    _user(db_sessions, "viewer", password_hash, "viewer")
+    viewer = _login("viewer")
+    assert _client().get(_INVITE).status_code == 401
+    assert viewer.get(_INVITE).status_code == 403
+    assert admin.get(_INVITE).json() == {"invitations": [], "has_more": False}
+
+    retired_token = _invite(admin, username="retired").json()["token"]
+    live_replacement = _invite(admin, username="retired").json()["token"]
+    assert _accept(retired_token).status_code == 400
+    assert _accept(live_replacement).status_code == 204
+    original = _invite(admin, username="pending", role="editor").json()["token"]
+    expired_token = _invite(admin, username="expired").json()["token"]
+    with db_sessions.begin() as db:
+        db.execute(update(UserInvitation).where(UserInvitation.username == "expired").values(
+            created_at=utc_now() - timedelta(days=2),
+            expires_at=utc_now() - timedelta(days=1),
+        ))
+
+    listing = admin.get(_INVITE)
+    assert listing.headers["cache-control"] == "no-store"
+    records = listing.json()["invitations"]
+    assert len(records) == 4
+    assert original not in listing.text and sha256(original.encode()).hexdigest() not in listing.text
+    assert {item["status"] for item in records} == {"pending", "accepted", "expired", "revoked"}
+    assert set(records[0]) == {"id", "email", "username", "role", "created_at", "expires_at", "status"}
+    page = admin.get(_INVITE, params={"limit": 1}).json()
+    assert page["invitations"] == records[:1] and page["has_more"]
+    assert admin.get(_INVITE, params={"offset": 1, "limit": 1}).json()["invitations"] == records[1:2]
+
+    def route(status):
+        return _INVITE + "/" + next(row["id"] for row in records if row["status"] == status) + "/resend"
+
+    assert viewer.post(route("pending")).status_code == 403
+    assert _client().post(route("pending"), cookies=admin.cookies, headers={"Origin": _ORIGIN}).status_code == 403
+    assert admin.post(route("pending")).status_code == 503
+    with db_sessions() as db:
+        current_hash = db.scalar(select(UserInvitation.token_hash).where(UserInvitation.username == "pending"))
+        assert current_hash == sha256(original.encode()).hexdigest()
+
+    sent = []
+    def fake_send(recipient, token):
+        sent.append((recipient.addr_spec, token))
+        return recipient.username == "pending"
+
+    monkeypatch.setattr(InvitationMailer, "configured", classmethod(lambda cls, db: SimpleNamespace(send=fake_send)))
+    assert admin.post(route("accepted")).status_code == 409
+    assert admin.post(route("revoked")).status_code == 409
+
+    response = admin.post(route("pending"))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"email_status": "accepted"}
+    assert sent[0][0] == "pending@example.test"
+    assert admin.post(route("pending")).status_code == 429
+    assert _accept(original).status_code == 400
+    assert _accept(sent[0][1]).status_code == 204
+    assert _login("pending").get(_ME).json()["roles"] == ["editor"]
+
+    renewed = admin.post(route("expired"))
+    assert renewed.json() == {"token": sent[1][1], "email_status": "unconfirmed"}
+    assert sent[1][0] == "expired@example.test"
+    assert _accept(expired_token).status_code == 400
+    assert _accept(renewed.json()["token"]).status_code == 204
+    with db_sessions() as db:
+        assert db.scalar(select(func.count()).select_from(UserAdminAudit).where(
+            UserAdminAudit.action == "invitation_resent"
+        )) == 2
