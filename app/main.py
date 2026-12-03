@@ -1,9 +1,8 @@
 """FastAPI application wiring the LOS domain services under /api/v1.
 
 Each bounded context (intake, underwriting, origination, servicing, documents,
-notifications) exposes REST-like endpoints. State lives in one in-memory
-``StoreIndex`` shared by the services, which is how cross-service data is
-shared in this MVP; services communicate through the in-process event bus.
+notifications) exposes REST-like endpoints. Each request loads its portfolio
+from PostgreSQL. Writes and the synchronous event flow commit together.
 
 All money crosses the wire as strings (see ``app.json.MoneyJSONResponse``).
 Everything is synthetic demo data.
@@ -11,49 +10,32 @@ Everything is synthetic demo data.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app import clock
-from app.audit import AuditLog
 from app.auth.admin import router as admin_router
 from app.auth.dependencies import PUBLIC_ASSETS, guard_private_api, require_lending_admin, route_path
 from app.auth.http import AuthHTTPPolicy
 from app.auth.router import router as auth_router
 from app.clock import today
-from app.documents import DocumentService
-from app.events import EventBus
-from app.intake import IntakeService
 from app.json import MoneyJSONResponse
-from app.models import LoanStatus, StoreIndex
-from app.notifications import NotificationService
-from app.origination import OriginationService
-from app.runtime import Runtime
-from app.servicing import ServicingService
-from app.underwriting import UnderwritingService
+from app.db import get_db
+from app.lending_storage import LendingState, portfolio_runtime
+from app.models import LoanStatus
 
-import os
-
-
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    yield
-    # Save a JSON snapshot on clean shutdown when LOS_SNAPSHOT=1.
-    # (Runs *after* yield, i.e. during shutdown — never at startup.)
-    if os.environ.get("LOS_SNAPSHOT", "0") == "1":
-        from app.snapshot import save_snapshot
-
-        save_snapshot(_store, _DATA_DIR)
+Db = Annotated[Session, Depends(get_db)]
 
 
 app = FastAPI(
@@ -64,7 +46,6 @@ app = FastAPI(
     ),
     version="0.1.0",
     default_response_class=MoneyJSONResponse,
-    lifespan=lifespan,
     dependencies=[Depends(guard_private_api)],
     docs_url=None,
     redoc_url=None,
@@ -90,40 +71,6 @@ async def safe_validation_error(request: Request, exc: RequestValidationError):
 @app.exception_handler(SQLAlchemyError)
 async def database_unavailable(_: Request, __: SQLAlchemyError):
     return JSONResponse({"detail": "Database operation unavailable"}, status_code=503)
-
-# ---------------------------------------------------------------------------
-# Composition root: one store + one bus shared in memory, injectable clock
-# ---------------------------------------------------------------------------
-
-_DATA_DIR = Path(os.environ.get("LOS_DATA_DIR", "data"))
-# Pin the demo clock at startup so the header clock and /api/v1/clock/advance
-# behave like the run_demo clock: advancing actually moves "today".
-clock.set_today(clock.today())
-_rt = Runtime.build(data_dir=_DATA_DIR)
-_audit_log = _rt.audit_log
-_bus = _rt.bus
-_store = _rt.store
-
-# Optional JSON snapshot persistence (LOS_SNAPSHOT=1); off by default so the
-# demo always starts from a clean in-memory state.
-if os.environ.get("LOS_SNAPSHOT", "0") == "1":
-    from app.snapshot import load_snapshot
-
-    restored = load_snapshot(_DATA_DIR)
-    if restored is not None:
-        _rt.store.borrowers = restored.borrowers
-        _rt.store.applications = restored.applications
-        _rt.store.loans = restored.loans
-        _rt.store.documents = restored.documents
-        _rt.store.notifications = restored.notifications
-
-intake = _rt.intake
-underwriting = _rt.underwriting
-origination = _rt.origination
-servicing = _rt.servicing
-docsvc = _rt.documents
-notifications = _rt.notifications
-
 
 # ---------------------------------------------------------------------------
 # Request models (wire format; money arrives as strings)
@@ -177,46 +124,50 @@ class ClockAdvanceRequest(BaseModel):
 
 
 @lending.post("/intake/borrowers", tags=["intake"])
-def create_borrower(req: BorrowerCreate):
-    borrower = intake.create_borrower(
-        first_name=req.first_name,
-        last_name=req.last_name,
-        email=req.email,
-        dob=req.dob,
-        credit_score=req.credit_score,
-        annual_income=Decimal(req.annual_income),
-    )
-    return borrower.model_dump(mode="json")
+def create_borrower(db: Db, req: BorrowerCreate):
+    with portfolio_runtime(db, write=True) as rt:
+        borrower = rt.intake.create_borrower(
+            first_name=req.first_name,
+            last_name=req.last_name,
+            email=req.email,
+            dob=req.dob,
+            credit_score=req.credit_score,
+            annual_income=Decimal(req.annual_income),
+        )
+        return borrower.model_dump(mode="json")
 
 
 @lending.post("/intake/applications", tags=["intake"])
-def submit_application(req: ApplicationCreate):
-    application = intake.submit_application(
-        borrower_id=req.borrower_id,
-        amount=Decimal(req.amount),
-        term_months=req.term_months,
-    )
-    return application.model_dump(mode="json")
+def submit_application(db: Db, req: ApplicationCreate):
+    with portfolio_runtime(db, write=True) as rt:
+        application = rt.intake.submit_application(
+            borrower_id=req.borrower_id,
+            amount=Decimal(req.amount),
+            term_months=req.term_months,
+        )
+        return application.model_dump(mode="json")
 
 
 @lending.get("/intake/borrowers", tags=["intake"])
-def list_borrowers():
+def list_borrowers(db: Db):
     """List borrowers (summary fields, newest last)."""
-    return [
-        {
-            "id": b.id,
-            "first_name": b.first_name,
-            "last_name": b.last_name,
-            "email": b.email,
-            "credit_score": b.credit_score,
-        }
-        for b in _store.borrowers
-    ]
+    with portfolio_runtime(db, write=False) as rt:
+        return [
+            {
+                "id": b.id,
+                "first_name": b.first_name,
+                "last_name": b.last_name,
+                "email": b.email,
+                "credit_score": b.credit_score,
+            }
+            for b in rt.store.borrowers
+        ]
 
 
 @lending.get("/intake/applications", tags=["intake"])
-def list_applications(borrower_id: Optional[str] = None):
-    return [a.model_dump(mode="json") for a in intake.list_applications(borrower_id)]
+def list_applications(db: Db, borrower_id: Optional[str] = None):
+    with portfolio_runtime(db, write=False) as rt:
+        return [a.model_dump(mode="json") for a in rt.intake.list_applications(borrower_id)]
 
 
 # ---------------------------------------------------------------------------
@@ -225,9 +176,10 @@ def list_applications(borrower_id: Optional[str] = None):
 
 
 @lending.post("/underwriting/decide", tags=["underwriting"])
-def decide(req: DecisionRequest):
-    application = underwriting.decide(req.application_id)
-    return application.model_dump(mode="json")
+def decide(db: Db, req: DecisionRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        application = rt.underwriting.decide(req.application_id)
+        return application.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------
@@ -236,18 +188,20 @@ def decide(req: DecisionRequest):
 
 
 @lending.post("/origination/originate", tags=["origination"])
-def originate(req: OriginateRequest):
-    loan = origination.originate(req.application_id)
-    return loan.model_dump(mode="json")
+def originate(db: Db, req: OriginateRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        loan = rt.origination.originate(req.application_id)
+        return loan.model_dump(mode="json")
 
 
 @lending.post("/origination/disburse", tags=["origination"])
-def disburse(req: DisburseRequest):
-    try:
-        loan = origination.disburse(req.loan_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="loan not found")
-    return loan.model_dump(mode="json")
+def disburse(db: Db, req: DisburseRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        try:
+            loan = rt.origination.disburse(req.loan_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="loan not found")
+        return loan.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------
@@ -256,62 +210,67 @@ def disburse(req: DisburseRequest):
 
 
 @lending.post("/servicing/payments", tags=["servicing"])
-def post_payment(req: PaymentRequest):
-    payment = servicing.post_payment(req.loan_id, Decimal(req.amount))
-    return payment.model_dump(mode="json")
+def post_payment(db: Db, req: PaymentRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        payment = rt.servicing.post_payment(req.loan_id, Decimal(req.amount))
+        return payment.model_dump(mode="json")
 
 
 @lending.post("/servicing/payments/missed", tags=["servicing"])
-def record_missed(req: DisburseRequest):
-    payment = servicing.record_missed_payment(req.loan_id)
-    return payment.model_dump(mode="json")
+def record_missed(db: Db, req: DisburseRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        payment = rt.servicing.record_missed_payment(req.loan_id)
+        return payment.model_dump(mode="json")
 
 
 @lending.post("/servicing/forbearance", tags=["servicing"])
-def forbearance(req: ForbearanceRequest):
-    loan = servicing.place_in_forbearance(req.loan_id, req.until)
-    return loan.model_dump(mode="json")
+def forbearance(db: Db, req: ForbearanceRequest):
+    with portfolio_runtime(db, write=True) as rt:
+        loan = rt.servicing.place_in_forbearance(req.loan_id, req.until)
+        return loan.model_dump(mode="json")
 
 
 @lending.get("/servicing/loans/{loan_id}", tags=["servicing"])
-def get_loan(loan_id: str):
-    loan = _store.find_loan(loan_id)
-    if loan is None:
-        raise HTTPException(status_code=404, detail="loan not found")
-    return loan.model_dump(mode="json")
+def get_loan(db: Db, loan_id: str):
+    with portfolio_runtime(db, write=False) as rt:
+        loan = rt.store.find_loan(loan_id)
+        if loan is None:
+            raise HTTPException(status_code=404, detail="loan not found")
+        return loan.model_dump(mode="json")
 
 
 @lending.get("/servicing/loans", tags=["servicing"])
-def list_loans():
+def list_loans(db: Db):
     """List loans with summary fields (borrower name, status, bucket, balance)."""
-    result = []
-    for loan in _store.loans:
-        borrower = _store.find_borrower(loan.borrower_id)
-        result.append(
-            {
-                "id": loan.id,
-                "application_id": loan.application_id,
-                "borrower_id": loan.borrower_id,
-                "borrower_name": (
-                    f"{borrower.first_name} {borrower.last_name}"
-                    if borrower else ""
-                ),
-                "status": loan.status.value,
-                "delinquency_bucket": loan.delinquency_bucket.value,
-                "delinquency_days": loan.delinquency_days,
-                "amount": str(loan.amount),
-                "balance": str(loan.balance),
-                "monthly_payment": str(loan.monthly_payment),
-                "rate_percent": str(loan.rate_percent),
-                "term_months": loan.term_months,
-                "disbursed_on": loan.disbursed_on.isoformat(),
-                "next_payment_date": (
-                    loan.next_payment_date.isoformat()
-                    if loan.next_payment_date else None
-                ),
-            }
-        )
-    return result
+    with portfolio_runtime(db, write=False) as rt:
+        result = []
+        for loan in rt.store.loans:
+            borrower = rt.store.find_borrower(loan.borrower_id)
+            result.append(
+                {
+                    "id": loan.id,
+                    "application_id": loan.application_id,
+                    "borrower_id": loan.borrower_id,
+                    "borrower_name": (
+                        f"{borrower.first_name} {borrower.last_name}"
+                        if borrower else ""
+                    ),
+                    "status": loan.status.value,
+                    "delinquency_bucket": loan.delinquency_bucket.value,
+                    "delinquency_days": loan.delinquency_days,
+                    "amount": str(loan.amount),
+                    "balance": str(loan.balance),
+                    "monthly_payment": str(loan.monthly_payment),
+                    "rate_percent": str(loan.rate_percent),
+                    "term_months": loan.term_months,
+                    "disbursed_on": loan.disbursed_on.isoformat(),
+                    "next_payment_date": (
+                        loan.next_payment_date.isoformat()
+                        if loan.next_payment_date else None
+                    ),
+                }
+            )
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -320,28 +279,31 @@ def list_loans():
 
 
 @lending.get("/documents", tags=["documents"])
-def list_documents(loan_id: Optional[str] = None):
-    return [d.model_dump(mode="json") for d in docsvc.list_documents(loan_id)]
+def list_documents(db: Db, loan_id: Optional[str] = None):
+    with portfolio_runtime(db, write=False) as rt:
+        return [d.model_dump(mode="json") for d in rt.documents.list_documents(loan_id)]
 
 
 @lending.get("/notifications", tags=["notifications"])
-def list_notifications(borrower_id: str):
-    return [n.model_dump(mode="json") for n in notifications.list_for(borrower_id)]
+def list_notifications(db: Db, borrower_id: str):
+    with portfolio_runtime(db, write=False) as rt:
+        return [n.model_dump(mode="json") for n in rt.notifications.list_for(borrower_id)]
 
 
 @lending.get("/audit", tags=["audit"])
-def get_audit_log():
-    return [
-        {
-            "ts": str(e.ts),
-            "actor": e.actor,
-            "action": e.action,
-            "subject_type": e.subject_type,
-            "subject_id": e.subject_id,
-            "detail": e.detail,
-        }
-        for e in _audit_log.entries
-    ]
+def get_audit_log(db: Db):
+    with portfolio_runtime(db, write=False) as rt:
+        return [
+            {
+                "ts": str(e.ts),
+                "actor": e.actor,
+                "action": e.action,
+                "subject_type": e.subject_type,
+                "subject_id": e.subject_id,
+                "detail": e.detail,
+            }
+            for e in rt.audit_log.entries
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -350,22 +312,24 @@ def get_audit_log():
 
 
 @lending.get("/clock", tags=["clock"])
-def get_clock():
-    return {"today": today().isoformat()}
+def get_clock(db: Db):
+    with portfolio_runtime(db, write=False) as rt:
+        return {"today": today().isoformat()}
 
 
 @lending.post("/clock/advance", tags=["clock"])
-def advance_clock(req: ClockAdvanceRequest):
+def advance_clock(db: Db, req: ClockAdvanceRequest):
     """Advance the demo clock by *days*; returns the new 'today'.
 
     Also re-evaluates delinquency for every active loan (mirrors the demo:
     as time moves, past-due loans escalate their bucket).
     """
-    clock.advance(req.days)
-    for loan in _store.loans:
-        if loan.status == LoanStatus.active:
-            servicing.update_delinquency(loan.id)
-    return {"today": today().isoformat(), "days": req.days}
+    with portfolio_runtime(db, write=True) as rt:
+        clock.advance(req.days)
+        for loan in rt.store.loans:
+            if loan.status == LoanStatus.active:
+                rt.servicing.update_delinquency(loan.id)
+        return {"today": today().isoformat(), "days": req.days}
 
 
 # ---------------------------------------------------------------------------
@@ -376,21 +340,28 @@ def advance_clock(req: ClockAdvanceRequest):
 @app.get("/api/v1/health", tags=["health"])
 def health():
     # Operational liveness remains available before login or if PostgreSQL is down.
-    from app.db import check_db
+    from app import db
 
-    return {"status": "ok", "db": "ok" if check_db() else "error"}
+    try:
+        with db.engine.connect() as conn:
+            if conn.scalar(select(LendingState.id).where(LendingState.id == 1)) == 1:
+                return {"status": "ok", "db": "ok", "lending_storage": "postgresql"}
+    except SQLAlchemyError:
+        pass
+    return {"status": "ok", "db": "error"}
 
 
 @lending.get("/portfolio/summary", tags=["portfolio"])
-def portfolio_summary():
-    return {
-        "borrowers": len(_store.borrowers),
-        "applications": len(_store.applications),
-        "loans": len(_store.loans),
-        "documents": len(_store.documents),
-        "notifications": len(_store.notifications),
-        "audit_entries": len(_audit_log.entries),
-    }
+def portfolio_summary(db: Db):
+    with portfolio_runtime(db, write=False) as rt:
+        return {
+            "borrowers": len(rt.store.borrowers),
+            "applications": len(rt.store.applications),
+            "loans": len(rt.store.loans),
+            "documents": len(rt.store.documents),
+            "notifications": len(rt.store.notifications),
+            "audit_entries": len(rt.audit_log.entries),
+        }
 
 
 # ---------------------------------------------------------------------------

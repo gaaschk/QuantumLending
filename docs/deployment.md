@@ -255,3 +255,22 @@ ssh -4 kevins-mac-mini.local 'launchctl print gui/$(id -u)/com.kevingaasch.quant
 ssh -4 kevins-mac-mini.local 'lsof -iTCP:8001 -sTCP:LISTEN -P -n'
 ssh -4 kevins-mac-mini.local '/opt/homebrew/opt/postgresql@16/bin/psql -d postgres -Atc "select datname from pg_database order by 1"'
 ```
+
+## One-time PostgreSQL lending cutover
+
+Use the maintained updater in `scripts/update-release` on the Mini. The first
+release with migration `0006_lending_state` must be deployed with
+`--allow-migrations`. While the old app is still active, the updater requires
+an administrator to check the authenticated portfolio summary. Proceed only
+when it is empty and the app is idle. A PostgreSQL dump cannot recover the old
+app's memory, and the optional legacy snapshot does not capture the full state.
+If legacy data must be kept, export and reconcile it before restarting. The
+migration itself starts a new, empty PostgreSQL portfolio.
+
+Once the database-backed release is live, public health advertises
+`lending_storage: postgresql` only when its singleton table is available. The
+updater can then restart without an empty portfolio. It still verifies the
+release digest, stages tests, validates a PostgreSQL backup, checks migrations,
+and checks health after restart. Do not roll back to an in-memory release after
+persistent lending writes have been made; use a planned database restore or
+a forward fix instead.

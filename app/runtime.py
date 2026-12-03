@@ -1,13 +1,13 @@
 """Application factory: build a fully wired LOS runtime.
 
 One ``Runtime`` holds the store, bus, audit log, and all services. The FastAPI
-app (``app.main``) and the CLI demo (``app.run_demo``) each build their own
-runtime; the clock is set by the caller before use.
+app (``app.main``) builds a runtime per request. The CLI demo
+(``app.run_demo``) builds its own standalone runtime.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.audit import AuditLog
@@ -33,13 +33,16 @@ class Runtime:
     servicing: ServicingService
     documents: DocumentService
     notifications: NotificationService
-    data_dir: Path
+    data_dir: Path | None
 
     @classmethod
-    def build(cls, data_dir: Path | str = "data") -> "Runtime":
-        data_dir = Path(data_dir)
-        bus = EventBus()
-        store = StoreIndex()
+    def build(
+        cls, data_dir: Path | str = "data", *, store: StoreIndex | None = None,
+        transactional: bool = False,
+    ) -> "Runtime":
+        data_dir = None if transactional else Path(data_dir)
+        bus = EventBus(strict=transactional)
+        store = store if store is not None else StoreIndex()
         audit_log = AuditLog()
         intake = IntakeService(bus, store, audit_log)
         underwriting = UnderwritingService(bus, store, audit_log)

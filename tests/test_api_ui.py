@@ -105,7 +105,8 @@ def test_clock_advance_reconciles_delinquency(lending_client):
     try:
         client = lending_client
         _, application_id = _make_application(client)
-        loan_id = _find_loan_id(application_id)
+        loans = client.get("/api/v1/servicing/loans").json()
+        loan_id = next(loan["id"] for loan in loans if loan["application_id"] == application_id)
 
         r = client.post("/api/v1/servicing/payments/missed",
                         json={"loan_id": loan_id})
@@ -118,12 +119,3 @@ def test_clock_advance_reconciles_delinquency(lending_client):
         assert r.json()["delinquency_days"] >= 14
     finally:
         clock.set_today(None)
-
-
-def _find_loan_id(application_id: str) -> str:
-    from app import main as main_module
-
-    for loan in main_module._store.loans:
-        if loan.application_id == application_id:
-            return loan.id
-    raise AssertionError(f"no loan for application {application_id}")

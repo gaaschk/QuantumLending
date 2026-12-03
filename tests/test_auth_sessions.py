@@ -79,11 +79,9 @@ def _mutation_headers(identity):
 
 
 def test_public_surface_no_private_aliases(tmp_path, monkeypatch):
-    import app.main as main
-
-    (tmp_path / "private.json").write_text('{"secret":"synthetic"}')
-    monkeypatch.setattr(main, "_DATA_DIR", tmp_path)
-    monkeypatch.setattr("app.db.check_db", lambda: True)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "private.json").write_text('{"secret":"synthetic"}')
+    monkeypatch.chdir(tmp_path)
     with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
         for asset in ("/", "/app.js", "/styles.css", "/dashboard.js", "/loan.js"):
             assert client.get(asset).status_code == 200, asset
@@ -102,7 +100,9 @@ def test_public_surface_no_private_aliases(tmp_path, monkeypatch):
             assert (response.status_code, response.headers["cache-control"]) == (401, "no-store")
         assert client.post("/api/v1/clock/advance", json={"days": 1}).status_code == 401
         assert client.post("/api/v1/auth/logout").status_code == 401
-        assert client.get("/api/v1/health").json() == {"status": "ok", "db": "ok"}
+        response = client.get("/api/v1/health")
+        assert response.status_code == 200 and response.json()["status"] == "ok"
+        assert set(response.json()) <= {"status", "db", "lending_storage"}
 
 
 def test_login_rotates_and_logout_revokes_server_side(auth_db):

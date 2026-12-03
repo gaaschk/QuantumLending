@@ -1,8 +1,6 @@
 """Audit log: an append-only record of every state change and domain event.
 
-Every service writes here through :func:`record`. The audit log is itself
-persisted when snapshot persistence is enabled, so the JSON snapshot plus the
-audit trail fully describe a demo run.
+Every service writes here through :func:`record`. The web runtime persists entries in the same PostgreSQL transaction as the change.
 """
 
 from __future__ import annotations
@@ -48,10 +46,13 @@ class AuditLog:
             subject_id=subject_id,
             detail=dict(detail or {}),
         )
-        self.entries.append(entry)
-        self._seen.add((subject_type, subject_id, action))
+        self.restore(entry)
         log.info("audit: %s %s %s %s", actor, action, subject_type, subject_id)
         return entry
+
+    def restore(self, entry: AuditEntry) -> None:
+        self.entries.append(entry)
+        self._seen.add((entry.subject_type, entry.subject_id, entry.action))
 
     def has(self, subject_type: str, subject_id: str, action: str) -> bool:
         return (subject_type, subject_id, action) in self._seen

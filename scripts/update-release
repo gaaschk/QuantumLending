@@ -1,0 +1,257 @@
+#!/opt/homebrew/bin/python3.14
+"""Deploy a published QuantumLending release on the Mac mini."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import unquote, urlsplit
+from urllib.request import Request, urlopen
+
+ROOT = Path.home() / "quantumlending"
+CURRENT = ROOT / "current"
+RELEASES = ROOT / "releases"
+PG = Path("/opt/homebrew/opt/postgresql@16/bin")
+API = "https://api.github.com/repos/gaaschk/QuantumLending"
+HEALTH = "http://127.0.0.1:8050/api/v1/health"
+SERVICE = f"gui/{os.getuid()}/com.gaasch.quantumlending"
+SAFE_ENV = {
+    "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "HOME": str(Path.home()),
+    "PYTHONNOUSERSITE": "1",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def http(url):
+    return urlopen(Request(url, headers={"User-Agent": "QuantumLending-Mini-Updater"}), timeout=25)
+
+
+def health():
+    with http(HEALTH) as response:
+        state = json.load(response)
+    require(state.get("status") == state.get("db") == "ok", "App or database health check failed")
+    return state
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def activate(target):
+    # Atomic replacement; do not change the start wrapper or Cloudflare.
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        link = Path(folder) / "current"
+        link.symlink_to(target)
+        os.replace(link, CURRENT)
+
+
+def restart():
+    run("/bin/launchctl", "kickstart", "-k", SERVICE)
+    for _ in range(20):
+        try:
+            health()
+            return
+        except (OSError, ValueError, RuntimeError):
+            time.sleep(1)
+    raise RuntimeError("App did not become healthy after restart")
+
+
+def stage(tag, dest, scratch):
+    with http(f"{API}/releases/tags/{tag}") as response:
+        release = json.load(response)
+    require(not release.get("draft") and release["tag_name"] == tag, "Not a published release for that tag")
+    name = f"release-{tag}.tar.gz"
+    assets = [a for a in release["assets"] if a["name"] == name]
+    require(len(assets) == 1, f"Published release must contain exactly one {name}")
+    asset = assets[0]
+    digest = asset.get("digest") or ""
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "GitHub did not provide a SHA-256 digest")
+    url = asset["browser_download_url"]
+    require(url == f"https://github.com/gaaschk/QuantumLending/releases/download/{tag}/{name}",
+            "Unexpected download URL")
+    archive = scratch / name
+    with http(url) as source, archive.open("wb") as file:
+        shutil.copyfileobj(source, file)
+    with archive.open("rb") as file:
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    require(digest == "sha256:" + actual, "Release digest mismatch")
+    with tarfile.open(archive) as tar:
+        members = tar.getmembers()
+        require(all(m.isfile() or m.isdir() for m in members), "Archive contains unsupported links or special files")
+        tar.extractall(dest, members=members, filter="data")
+    require(all((dest / p).is_file() for p in ("requirements.txt", "app/main.py", "alembic.ini")),
+            "Release is missing required files")
+    (dest / "RELEASE_SHA256").write_text(actual + "\n")
+    run("/opt/homebrew/bin/python3.14", "-m", "venv", dest / ".venv", env=SAFE_ENV)
+    python = dest / ".venv/bin/python"
+    run(python, "-m", "pip", "--disable-pip-version-check", "install", "-q", "-r",
+        "requirements.txt", cwd=dest, env=SAFE_ENV)
+    data = scratch / "test-data"
+    data.mkdir()
+    run(python, "-m", "pytest", "-q", cwd=dest, env={
+        **SAFE_ENV, "LOS_DATA_DIR": str(data), "LOS_SNAPSHOT": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    return python
+
+
+def app_environment():
+    result = run("/bin/bash", "-c", 'set -a; . "$1"; exec /usr/bin/env -0',
+                 "updater", ROOT / ".env", env=SAFE_ENV, capture_output=True)
+    return dict(entry.split("=", 1) for entry in result.stdout.decode().split("\0") if entry)
+
+
+def db_environment(env):
+    url = urlsplit(env.get("DATABASE_URL", ""))
+    require(url.scheme in {"postgresql", "postgresql+psycopg", "postgres"}
+            and url.hostname in {"127.0.0.1", "localhost"} and url.path == "/quantumlending"
+            and not url.query, "Unexpected database URL; refusing to back up or migrate")
+    return {**SAFE_ENV, "PGHOST": url.hostname, "PGPORT": str(url.port or 5432),
+            "PGUSER": unquote(url.username or ""), "PGPASSWORD": unquote(url.password or ""),
+            "PGDATABASE": "quantumlending", "PGCONNECT_TIMEOUT": "5"}
+
+
+def schema_pending(python, dest, env):
+    # Compare Alembic heads using its API, not human-readable CLI output.
+    code = '''
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import create_engine
+from app.db import database_url
+
+script = ScriptDirectory.from_config(Config("alembic.ini"))
+with create_engine(database_url()).connect() as conn:
+    current = set(MigrationContext.configure(conn).get_current_heads())
+target = set(script.get_heads())
+for revision in current:
+    script.get_revision(revision)
+print("current" if current == target else "pending")
+'''
+    result = subprocess.run([python, "-c", code], cwd=dest, env=env, capture_output=True)
+    require(result.returncode == 0, "Could not compare database revisions with the candidate release")
+    return result.stdout.decode().strip() != "current"
+
+
+PORTFOLIO_SUMMARY = "https://quantumlending.kevingaasch.com/api/v1/portfolio/summary"
+DEMO_COUNTERS = ("borrowers", "applications", "loans", "documents", "notifications", "audit_entries")
+
+
+def demo_state(state):
+    if all(type(state.get(k)) is int and state[k] == 0 for k in DEMO_COUNTERS):
+        return "empty"
+    if not any(k in state for k in DEMO_COUNTERS):
+        return "private"
+    return "unsafe"
+
+
+def confirm_safe_restart(state):
+    # The running release, not the candidate or a setting on disk, must
+    # prove its PostgreSQL-backed portfolio is ready.
+    if state.get('lending_storage') == 'postgresql':
+        return
+    kind = demo_state(state)
+    if kind == "empty":
+        return
+    require(kind == "private", "Health reported nonzero or incomplete demo counts. Refusing to restart.")
+    require(sys.stdin.isatty(), "Demo counts require admin sign-in. Rerun with ssh -t to confirm them.")
+    print("Keep QuantumLending idle. Refresh the portfolio summary while signed in as an admin:")
+    print(PORTFOLIO_SUMMARY)
+    try:
+        answer = input("Only if all six counts are zero, type EMPTY to proceed: ")
+    except EOFError:
+        answer = ""
+    require(answer == "EMPTY", "Empty demo state was not confirmed. Refusing to restart.")
+    require(demo_state(health()) != "unsafe", "Demo counts changed. Refusing to restart.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag", help="Published version, e.g. v1.1.0")
+    parser.add_argument("--dry-run", action="store_true", help="Download, verify, and test without touching live app or DB")
+    parser.add_argument("--allow-migrations", action="store_true", help="Apply pending schema migrations after backup (no automatic DB downgrade)")
+    args = parser.parse_args()
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag), "Expected a tag of the form vMAJOR.MINOR.BUILD")
+    os.umask(0o077)
+    with (ROOT / ".update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("A QuantumLending update is already running") from None
+        with tempfile.TemporaryDirectory(prefix=".update-", dir=ROOT) as directory:
+            scratch = Path(directory)
+            previous = CURRENT.resolve(strict=True)
+            require(CURRENT.is_symlink() and previous.parent == RELEASES, "Unexpected live release path")
+            dest = RELEASES / args.tag
+            if args.dry_run:
+                candidate = scratch / "candidate"
+                candidate.mkdir()
+                stage(args.tag, candidate, scratch)
+                print(f"Dry run passed for {args.tag}. Live release and database unchanged.")
+                return
+            if dest == previous:
+                health()
+                print(f"{args.tag} is already running and healthy.")
+                return
+            require(not dest.exists() and not dest.is_symlink(), f"{dest} already exists; will not overwrite it")
+            wrapper = (ROOT / "run/start.sh").read_text()
+            require(str(CURRENT / ".venv/bin/python") in wrapper,
+                    "Launch wrapper does not use the per-release virtual environment")
+            dest.mkdir(mode=0o700)
+            keep = False
+            try:
+                python = stage(args.tag, dest, scratch)
+                env = app_environment()
+                pg_env = db_environment(env)
+                pending = schema_pending(python, dest, env)
+                require(not pending or args.allow_migrations,
+                        "Schema changes pending. Review the migration and rerun with --allow-migrations.")
+                backup = Path(tempfile.mkdtemp(prefix=f"pre-{args.tag}.", dir=ROOT / "backups"))
+                dump = backup / "quantumlending.dump"
+                run(PG / "pg_dump", "--format=custom", "--file", dump, env=pg_env)
+                run(PG / "pg_restore", "--list", dump, stdout=subprocess.DEVNULL, env=pg_env)
+                (backup / "previous-release").write_text(str(previous) + "\n")
+                print(f"Verified backup: {dump}", flush=True)
+                # A file setting does not prove the live process will persist its data.
+                confirm_safe_restart(health())
+                if pending:
+                    result = subprocess.run([python, "-m", "alembic", "upgrade", "head"],
+                                            cwd=dest, env=env, capture_output=True)
+                    require(result.returncode == 0,
+                            f"Migration failed. Live release not switched. Check database state; backup: {dump}")
+                keep = True
+                activate(dest)
+                try:
+                    restart()
+                except (OSError, RuntimeError, subprocess.CalledProcessError):
+                    if pending:
+                        raise RuntimeError(f"New release is unhealthy after migration. No automatic rollback; backup: {dump}") from None
+                    activate(previous)
+                    restart()
+                    raise RuntimeError("New release was unhealthy. Restored the previous release.") from None
+                print(f"QuantumLending {args.tag} is live and healthy on port 8050.")
+            finally:
+                if not keep:
+                    shutil.rmtree(dest)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"Update stopped: a deployment step exited with status {error.returncode}.") from None
+    except (OSError, RuntimeError, ValueError, tarfile.TarError) as error:
+        raise SystemExit(f"Update stopped: {error}") from None

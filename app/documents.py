@@ -16,12 +16,13 @@ from app.models import (
 
 class DocumentService:
     def __init__(self, bus: events.EventBus, store: StoreIndex,
-                 audit_log: audit.AuditLog, data_dir: Path) -> None:
+                 audit_log: audit.AuditLog, data_dir: Path | None) -> None:
         self.bus = bus
         self.store = store
         self.audit = audit_log
         self.data_dir = data_dir
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        if self.data_dir is not None:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
 
@@ -62,11 +63,14 @@ class DocumentService:
         doc = Document(loan_id=loan.id, kind=kind, content=content,
                        created_at=clock.today())
         self.store.add(doc)
-        path = self.data_dir / f"{doc.id}_{kind.value}.txt"
-        path.write_text(content, encoding="utf-8")
+        detail = {"loan_id": loan.id, "kind": kind.value}
+        if self.data_dir is not None:
+            path = self.data_dir / f"{doc.id}_{kind.value}.txt"
+            path.write_text(content, encoding="utf-8")
+            detail["path"] = str(path)
         self.audit.record(
             "documents", "document.generated", "document", doc.id,
-            {"loan_id": loan.id, "kind": kind.value, "path": str(path)},
+            detail,
         )
         return doc
 

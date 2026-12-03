@@ -11,6 +11,7 @@ import app.auth.admin_models  # Register auth tables on Base before autogenerate
 import app.auth.invitation_mail  # Register SMTP settings on Base.
 import app.auth.models
 import app.auth.session_models
+import app.lending_storage
 from app.db import Base, database_url, make_engine
 
 config = context.config

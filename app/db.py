@@ -1,4 +1,4 @@
-"""PostgreSQL configuration and sessions for auth and RBAC.
+"""PostgreSQL configuration and sessions for QuantumLending.
 
 Everything database-related is configured from the ``DATABASE_URL``
 environment variable; no credentials are hardcoded anywhere. The local
@@ -7,8 +7,7 @@ localhost:5432 (e.g. Postgres.app on macOS):
 
     postgresql+psycopg://localhost:5432/quantumlending
 
-Auth models register on ``Base`` when imported. LOS domain models stay in
-the in-memory ``StoreIndex``.
+Database-backed models register on ``Base`` when imported.
 """
 
 from __future__ import annotations

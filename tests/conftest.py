@@ -83,9 +83,7 @@ def pg_engine():
         engine.dispose()
 
 
-@pytest.fixture
-def lending_client(monkeypatch):
-    """Exercise the legacy lending flows without requiring PostgreSQL."""
+def _authorize_fixture_lending(monkeypatch):
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -100,3 +98,32 @@ def lending_client(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, guard_private_api, lambda: None)
     monkeypatch.setitem(app.dependency_overrides, get_current_identity, lambda: admin)
     return TestClient(app)
+
+
+@pytest.fixture
+def lending_client(monkeypatch, tmp_path):
+    """Test the HTTP contract without a database using an explicit test adapter."""
+    from contextlib import contextmanager
+
+    from app import main
+    from app.runtime import Runtime
+
+    runtime = Runtime.build(data_dir=tmp_path)
+
+    @contextmanager
+    def memory_runtime(_, *, write=False):
+        yield runtime
+
+    monkeypatch.setattr(main, "portfolio_runtime", memory_runtime)
+    return _authorize_fixture_lending(monkeypatch)
+
+
+@pytest.fixture
+def postgres_lending_client(pg_engine, monkeypatch):
+    from sqlalchemy import update
+
+    from app.lending_storage import LendingState
+
+    with pg_engine.begin() as conn:
+        conn.execute(update(LendingState).values(portfolio={}, audit=[], demo_date=None))
+    return _authorize_fixture_lending(monkeypatch)

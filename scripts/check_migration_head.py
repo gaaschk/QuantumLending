@@ -16,8 +16,9 @@ BASELINE = "0001_baseline"
 AUTH = "0002_auth_rbac"
 SESSIONS = "0003_auth_sessions"
 ADMIN = "0004_auth_admin"
-HEAD = "0005_invitation_smtp"
-LINEAGE = (BASELINE, AUTH, SESSIONS, ADMIN, HEAD)
+SMTP = "0005_invitation_smtp"
+HEAD = "0006_lending_state"
+LINEAGE = (BASELINE, AUTH, SESSIONS, ADMIN, SMTP, HEAD)
 
 
 def main() -> None:
