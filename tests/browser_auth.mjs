@@ -16,6 +16,8 @@ if (external && !/^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(external)) {
 }
 const password = "synthetic-test-password";
 const token = "synthetic-invitation-token";
+const correctedToken = "synthetic-corrected-invitation-token";
+let currentToken = token;
 const csrf = "synthetic-csrf-token";
 const admin = { id: "1", username: "synthetic-admin", email: "admin@example.test", roles: ["admin"],
   permissions: ["read_users", "write_users", "assign_roles", "delete_users"] };
@@ -75,7 +77,7 @@ const fixture = createServer(async (req, res) => {
     return reply(200, { ...user, csrf_token: csrf });
   }
   if (endpoint === "/auth/accept-invitation") {
-    if (!issued || accepted || body.token !== token || body.password !== password) return reply(400);
+    if (!issued || accepted || body.token !== currentToken || body.password !== password) return reply(400);
     accepted = true;
     return reply(204);
   }
@@ -103,9 +105,20 @@ const fixture = createServer(async (req, res) => {
   }
   if (endpoint === "/admin/invitations") {
     if (session !== admin) return reply(403);
+    if (req.method === "GET") return reply(200, { has_more: false, invitations: issued ? [{
+      id: "fixture-invitation", email: viewer.email, username: viewer.username, role: "viewer",
+      status: accepted ? "accepted" : "pending", created_at: "2026-12-01", expires_at: "2026-12-02",
+    }] : [] });
     if (body.email !== viewer.email || body.username !== viewer.username || body.role !== "viewer") return reply(422);
     issued = true;
     return reply(201, { token });
+  }
+  if (endpoint === "/admin/invitations/fixture-invitation" && req.method === "PATCH") {
+    if (session !== admin || accepted) return reply(403);
+    if (body.email !== "corrected@example.test") return reply(422);
+    currentToken = correctedToken;
+    viewer.email = body.email;
+    return reply(200, { token: currentToken });
   }
   if (endpoint === "/admin/users/2") {
     if (session !== admin || !["viewer", "editor", undefined].includes(body.role)) return reply(403);
@@ -241,11 +254,24 @@ try {
   await fill("#user-name", viewer.username);
   await click("#invite-form button");
   await shown("#created-token");
-  const inviteToken = await evaluate("document.querySelector('#created-token').value");
+  let inviteToken = await evaluate("document.querySelector('#created-token').value");
   if (!external) assert.equal(inviteToken === token, true);
   await noBrowserSecrets(inviteToken);
   await click(".invite-result button");
   assert.equal(await evaluate("document.querySelector('#created-token').value"), "");
+  if (!external) {
+    await shown("[data-edit-invite]");
+    await click("[data-edit-invite]");
+    assert.equal(await evaluate("document.querySelector('#pending-invite-email').value"), "viewer@example.test");
+    await fill("#pending-invite-email", "corrected@example.test");
+    await click("[data-edit-invite-form] button[type=submit]");
+    await text("[data-invite-action-status]", "Email updated");
+    await text("[data-invite-rows]", "corrected@example.test");
+    await shown("#resent-token");
+    inviteToken = await evaluate("document.querySelector('#resent-token').value");
+    assert.equal(inviteToken, correctedToken);
+    await noBrowserSecrets(inviteToken);
+  }
   await hash("dashboard");
   await text("h1", "Dashboard");
   if (!external) {
