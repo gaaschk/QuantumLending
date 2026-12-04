@@ -1,0 +1,3 @@
+# FastAPI 0.165.x passes positional arguments removed in OpenTelemetry API 1.46.
+# Remove this ceiling after upgrading to a compatible FastAPI release.
+opentelemetry-api<1.46
