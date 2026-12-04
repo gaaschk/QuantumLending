@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from email.headerregistry import Address
 from email.message import EmailMessage
+from html import escape
 import os
 import smtplib
 import ssl
@@ -76,13 +77,31 @@ class InvitationMailer:
         message = EmailMessage()
         message["From"] = self.sender
         message["To"] = recipient
-        message["Subject"] = "Your QuantumLending invitation"
+        message["Subject"] = "Accept your QuantumLending invitation"
+        accept_url = f"{self.origin}/#accept-invitation"
+        expiry = "This token expires in 24 hours. Do not forward this email."
+        unexpected = "If you weren’t expecting this invitation, you can ignore it."
         message.set_content(
-            "You have been invited to the QuantumLending demo.\n\n"
-            f"Open {self.origin}/ and select Accept an invitation.\n"
-            f"Enter this one-time token: {token}\n\n"
-            "The token expires in 24 hours. Do not forward this message.\n"
-            "If you were not expecting this invitation, ignore it.\n"
+            "You’re invited to QuantumLending.\n\n"
+            f"1. Open this link to accept your invitation:\n{accept_url}\n\n"
+            f"2. Paste this one-time invitation token:\n{token}\n\n"
+            "3. Choose a password and select Accept invitation.\n\n"
+            f"{expiry}\n{unexpected}\n"
+        )
+        message.add_alternative(
+            "<html><body>"
+            "<h1>You’re invited to QuantumLending</h1>"
+            "<p>Open the invitation page, then paste the token below and choose a password.</p>"
+            f'<p><a href="{escape(accept_url, quote=True)}" '
+            'style="display:inline-block;background:#174ea6;color:#fff;'
+            'padding:12px 18px;border-radius:6px;text-decoration:none;font-weight:bold">'
+            "Accept invitation</a></p>"
+            f"<p><strong>One-time invitation token</strong><br><code>{escape(token)}</code></p>"
+            "<p>Select <strong>Accept invitation</strong> on the page to finish.</p>"
+            f"<p>If the button doesn’t work, copy this address into your browser:<br>{escape(accept_url)}</p>"
+            f"<p>{expiry}<br>{unexpected}</p>"
+            "</body></html>",
+            subtype="html",
         )
         try:
             with smtplib.SMTP_SSL(self.host, self.port, timeout=8, context=ssl.create_default_context()) as smtp:

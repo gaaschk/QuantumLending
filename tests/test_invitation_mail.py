@@ -31,8 +31,20 @@ def test_authenticated_tls_invitation_does_not_put_token_in_url(monkeypatch):
     recipient = Address(addr_spec="test@example.test")
     assert mailer.send(recipient, "one-time-token")
     assert sent[0]["To"].addresses == (recipient,)
-    assert "https://lending.example.test/ and select" in sent[0].get_content()
-    assert "Enter this one-time token: one-time-token" in sent[0].get_content()
+    message = sent[0]
+    assert message["Subject"] == "Accept your QuantumLending invitation"
+    assert message.get_content_type() == "multipart/alternative"
+    plain, html = (part.get_content() for part in message.iter_parts())
+    url = "https://lending.example.test/#accept-invitation"
+    assert url in plain.splitlines()
+    assert "\none-time-token\n" in plain
+    assert f'href="{url}"' in html
+    assert ">Accept invitation</a>" in html
+    assert "<code>one-time-token</code>" in html
+    assert "expires in 24 hours" in plain and "expires in 24 hours" in html
+    assert [line for line in plain.splitlines() if line.startswith("https://")] == [url]
+    assert html.count("href=") == 1
+    assert "one-time-token" not in message["Subject"]
 
     def unavailable(*args, **kwargs):
         raise smtplib.SMTPException("private provider error")
