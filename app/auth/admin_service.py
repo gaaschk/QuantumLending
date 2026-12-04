@@ -134,6 +134,44 @@ def resend_invitation(db: Session, actor_id: UUID, invite: UserInvitation) -> st
     return token
 
 
+
+def replace_invitation_email(db: Session, actor_id: UUID, invite: UserInvitation, email: str) -> str:
+    """Revoke and replace a pending invitation atomically under the admin write lock."""
+    now = utc_now()
+    if invite.consumed_at is not None or invite.revoked_at is not None or invite.expires_at <= now:
+        raise HTTPException(409, "Only pending invitations can be edited.")
+    if invite.email == email:
+        raise HTTPException(422, "Enter a different email address.")
+    role = db.get(Role, invite.role_id) if invite.role_id is not None else None
+    if role is None or not role.is_active or role.name not in _BUILTIN_ROLES:
+        raise HTTPException(409, "The original role is no longer available.")
+    if not _can_provision(db, invite.created_by_id):
+        raise HTTPException(409, "The original issuer no longer has permission. Create a new invitation.")
+    if db.scalar(select(User.id).where(
+        or_(func.lower(User.email) == email, User.username == invite.username),
+    ).limit(1)) is not None or db.scalar(select(UserInvitation.id).where(
+        UserInvitation.id != invite.id, *_live_invitation(now),
+        or_(UserInvitation.email == email, UserInvitation.username == invite.username),
+    ).limit(1)) is not None:
+        raise HTTPException(409, "An account or another pending invitation uses this email or username.")
+
+    # Keep the previous address in history. Revoking the old row also makes
+    # actions from stale admin tabs fail rather than send to a changed recipient.
+    invite.revoked_at = now
+    token = token_urlsafe(32)
+    replacement = UserInvitation(
+        email=email, username=invite.username, role_id=role.id, created_by_id=invite.created_by_id,
+        token_hash=sha256(token.encode("ascii")).hexdigest(),
+        created_at=now, expires_at=now + _INVITE_LIFETIME,
+    )
+    db.add(replacement)
+    db.flush()
+    _audit(db, actor_id, invite.id, "invitation_revoked", role=role.name)
+    _audit(db, actor_id, replacement.id, "invitation_email_changed", role=role.name)
+    db.commit()
+    return token
+
+
 def _can_provision(db: Session, user_id: UUID) -> bool:
     names = set(db.scalars(
         select(Permission.name).select_from(User)

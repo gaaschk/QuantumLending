@@ -166,6 +166,15 @@ function invitationHistorySection() {
       <p id="resend-email-help">Save SMTP settings to enable resending.</p>
       <p data-invite-list-status role="status"></p>
       <p data-invite-action-status role="status"></p>
+      <form data-edit-invite-form method="post" autocomplete="off" hidden>
+        <label for="pending-invite-email">Corrected invitation email</label>
+        <input id="pending-invite-email" type="email" maxlength="255" required>
+        <p>Saving invalidates the old token. No email is sent automatically.</p>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit">Save email</button>
+          <button class="btn" type="button" data-cancel-edit>Cancel</button>
+        </div>
+      </form>
       <div data-resend-result hidden>
         <label for="resent-token">One-time token for private sharing</label>
         <input id="resent-token" readonly autocomplete="off" spellcheck="false">
@@ -190,6 +199,11 @@ function bindInvitationHistory(app, api) {
   const next = find("[data-invite-next]");
   const result = find("[data-resend-result]");
   const token = find("#resent-token");
+  const editForm = find("[data-edit-invite-form]");
+  const editEmail = find("#pending-invite-email");
+  const editSave = editForm.querySelector("button[type=submit]");
+  const editCancel = find("[data-cancel-edit]");
+  let editing = null;
   const sendEmail = app.querySelector("#send-invite-email");
   const date = (value) => new Date(value).toLocaleString();
   const clearToken = () => { token.value = ""; result.hidden = true; };
@@ -199,8 +213,66 @@ function bindInvitationHistory(app, api) {
   const size = 25;
   find("[data-dismiss-resend]").addEventListener("click", clearToken);
 
+  function closeEdit() {
+    editForm.hidden = true;
+    editEmail.value = "";
+    editing = null;
+  }
+
+  function clearCreatedToken(item) {
+    const created = app.querySelector(".invite-result");
+    if (created.dataset.email === item.email && created.dataset.username === item.username) {
+      app.querySelector("#created-token").value = "";
+      created.hidden = true;
+    }
+  }
+
+  editCancel.addEventListener("click", () => {
+    const button = editing?.button;
+    closeEdit();
+    if (button?.isConnected) button.focus();
+  });
+  editForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!editing || sending) return;
+    const { item } = editing;
+    const email = editEmail.value.trim();
+    if (email.toLowerCase() === item.email) {
+      actionStatus.textContent = "Enter a different email address.";
+      editEmail.focus();
+      return;
+    }
+    sending = true;
+    editSave.disabled = editCancel.disabled = editEmail.disabled = true;
+    actionStatus.textContent = "Updating invitation email…";
+    try {
+      const data = await api(`/admin/invitations/${encodeURIComponent(item.id)}`, {
+        method: "PATCH", body: { email },
+      });
+      clearCreatedToken(item);
+      clearToken();
+      token.value = data.token;
+      result.hidden = false;
+      closeEdit();
+      actionStatus.textContent = "Email updated. The old token no longer works. Share the new token privately or use Resend email on the new row.";
+      token.focus();
+      token.select();
+      await load(true);
+    } catch (err) {
+      actionStatus.textContent = ({
+        404: "Invitation no longer exists. Refresh the list.",
+        409: "The email is already in use or this invitation can no longer be edited. Check the address and refresh if needed.",
+        422: "Enter a valid, different email address.",
+      })[err.status] || mutationError(err.status, "update the invitation email");
+    } finally {
+      sending = false;
+      editSave.disabled = editCancel.disabled = editEmail.disabled = false;
+    }
+  });
+
   async function resend(item, button) {
     if (sending || sendEmail.disabled) return;
+    closeEdit();
     if (!window.confirm(`Send a new invitation to ${item.email}? The previous token will stop working.`)) return;
     sending = true;
     button.disabled = true;
@@ -208,11 +280,7 @@ function bindInvitationHistory(app, api) {
     actionStatus.textContent = "Resending invitation…";
     try {
       const data = await api(`/admin/invitations/${encodeURIComponent(item.id)}/resend`, { method: "POST" });
-      const created = app.querySelector(".invite-result");
-      if (created.dataset.email === item.email && created.dataset.username === item.username) {
-        app.querySelector("#created-token").value = "";
-        created.hidden = true;
-      }
+      clearCreatedToken(item);
       if (data.email_status === "accepted") {
         actionStatus.textContent = "Invitation accepted by the mail server.";
       } else {
@@ -260,6 +328,24 @@ function bindInvitationHistory(app, api) {
         row.innerHTML = `<td>${escapeHtml(item.email)}</td><td>${escapeHtml(item.username)}</td>
           <td>${escapeHtml(item.role || "Unavailable")}</td><td>${escapeHtml(item.status)}</td>
           <td>${escapeHtml(date(item.created_at))}</td><td>${escapeHtml(date(item.expires_at))}</td><td></td>`;
+        if (item.role && item.status === "pending") {
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.className = "btn";
+          edit.textContent = "Edit email";
+          edit.setAttribute("aria-label", `Edit email for ${item.username}`);
+          edit.setAttribute("data-edit-invite", "");
+          edit.addEventListener("click", () => {
+            if (sending) return;
+            editing = { item, button: edit };
+            actionStatus.textContent = "";
+            editEmail.value = item.email;
+            editForm.hidden = false;
+            editEmail.focus();
+            editEmail.select();
+          });
+          row.lastElementChild.append(edit);
+        }
         if (item.role && ["pending", "expired"].includes(item.status)) {
           const button = document.createElement("button");
           button.type = "button";

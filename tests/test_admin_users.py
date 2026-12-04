@@ -5,7 +5,7 @@ from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -506,3 +506,79 @@ def test_invitation_history_and_resend(db_sessions, monkeypatch, password_hash):
         assert db.scalar(select(func.count()).select_from(UserAdminAudit).where(
             UserAdminAudit.action == "invitation_resent"
         )) == 2
+
+
+def test_pending_invitation_email_correction_revokes_old_token_without_sending(
+    db_sessions, monkeypatch, password_hash,
+):
+    from types import SimpleNamespace
+    from app.auth.invitation_mail import InvitationMailer
+
+    sent = []
+    def fake_send(recipient, token):
+        sent.append((recipient.addr_spec, token))
+        return True
+
+    monkeypatch.setattr(InvitationMailer, "configured", classmethod(lambda cls, db: SimpleNamespace(send=fake_send)))
+    admin = _login("admin")
+    _user(db_sessions, "viewer", password_hash, "viewer")
+    viewer = _login("viewer")
+    original = _invite(admin, username="staff", role="editor", email="typo@example.test").json()["token"]
+    _invite(admin, username="other")
+    old_row = next(row for row in admin.get(_INVITE).json()["invitations"] if row["username"] == "staff")
+    route = f'{_INVITE}/{old_row["id"]}'
+    body = {"email": " Corrected@Example.Test "}
+
+    assert _client().patch(route, json=body).status_code == 401
+    assert viewer.patch(route, json=body).status_code == 403
+    assert _client().patch(route, json=body, cookies=admin.cookies, headers={"Origin": _ORIGIN}).status_code == 403
+    for email, status in (("ADMIN@example.test", 409), ("other@example.test", 409),
+                          ("typo@example.test", 422), ("invalid", 422)):
+        rejected = admin.patch(route, json={"email": email})
+        assert rejected.status_code == status
+    with db_sessions() as db:
+        assert db.get(UserInvitation, UUID(old_row["id"])).token_hash == sha256(original.encode()).hexdigest()
+
+    response = admin.patch(route, json=body)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    replacement_token = response.json()["token"]
+    assert replacement_token != original and not sent
+    assert admin.patch(route, json={"email": "stale@example.test"}).status_code == 409
+    assert admin.post(route + "/resend").status_code == 409
+    assert not sent
+    assert _accept(original).status_code == 400
+    rows = [row for row in admin.get(_INVITE).json()["invitations"] if row["username"] == "staff"]
+    assert [(row["email"], row["status"], row["role"]) for row in rows] == [
+        ("corrected@example.test", "pending", "editor"),
+        ("typo@example.test", "revoked", "editor"),
+    ]
+    assert replacement_token not in str(rows)
+    new_route = f'{_INVITE}/{rows[0]["id"]}'
+
+    # The ordinary resend action targets only the new row, and invalidates its manual token.
+    assert admin.post(new_route + "/resend").json() == {"email_status": "accepted"}
+    assert len(sent) == 1 and sent[0][0] == "corrected@example.test"
+    assert _accept(replacement_token).status_code == 400
+    assert _accept(sent[0][1]).status_code == 204
+    assert admin.patch(new_route, json={"email": "next@example.test"}).status_code == 409
+    user = next(row for row in admin.get(_USERS).json()["users"] if row["username"] == "staff")
+    assert user["email"] == "corrected@example.test" and user["roles"] == ["editor"]
+    with db_sessions() as db:
+        audit = db.scalar(select(UserAdminAudit).where(
+            UserAdminAudit.action == "invitation_email_changed"
+        ))
+        assert str(audit.target_id) == rows[0]["id"]
+        assert audit.role == "editor"
+
+
+def test_cannot_edit_expired_invitation(db_sessions):
+    admin = _login("admin")
+    _invite(admin)
+    row = admin.get(_INVITE).json()["invitations"][0]
+    with db_sessions.begin() as db:
+        db.execute(update(UserInvitation).values(
+            created_at=utc_now() - timedelta(days=2),
+            expires_at=utc_now() - timedelta(days=1),
+        ))
+    assert admin.patch(f'{_INVITE}/{row["id"]}', json={"email": "new@example.test"}).status_code == 409

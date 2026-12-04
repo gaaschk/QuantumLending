@@ -84,13 +84,10 @@ class _SMTPView(BaseModel):
     editable: bool
 
 
-class _InvitationCreate(BaseModel):
+class _InvitationEmail(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     email: str = Field(min_length=1, max_length=255)
-    username: str = Field(min_length=1, max_length=150)
-    role: service.BuiltinRole
-    send_email: StrictBool = False
 
     @field_validator("email")
     @classmethod
@@ -99,6 +96,12 @@ class _InvitationCreate(BaseModel):
         if len(value) > 255 or not value.isprintable() or not re.fullmatch(r"[^@\s]+@[^@\s]+", value):
             raise ValueError("Invalid email")
         return value
+
+
+class _InvitationCreate(_InvitationEmail):
+    username: str = Field(min_length=1, max_length=150)
+    role: service.BuiltinRole
+    send_email: StrictBool = False
 
     @field_validator("username")
     @classmethod
@@ -152,6 +155,10 @@ async def _private_json(request: Request, model: type[_BodyModel]) -> _BodyModel
 
 async def _invitation_create_body(request: Request) -> _InvitationCreate:
     return await _private_json(request, _InvitationCreate)
+
+
+async def _invitation_email_body(request: Request) -> _InvitationEmail:
+    return await _private_json(request, _InvitationEmail)
 
 
 async def _invitation_accept_body(request: Request) -> _InvitationAccept:
@@ -298,13 +305,18 @@ def list_invitations(
     return _InvitationList(invitations=invitations, has_more=len(records) > limit)
 
 
-def _invitation_delivery(db: Session, email: str) -> tuple[InvitationMailer, Address]:
+def _invitation_recipient(email: str) -> Address:
     try:
         recipient = Address(addr_spec=email)
         if not recipient.username or not recipient.domain:
             raise ValueError
     except (HeaderParseError, ValueError, IndexError):
         raise HTTPException(422, "Invalid invitation email address.") from None
+    return recipient
+
+
+def _invitation_delivery(db: Session, email: str) -> tuple[InvitationMailer, Address]:
+    recipient = _invitation_recipient(email)
     try:
         return InvitationMailer.configured(db), recipient
     except (HeaderParseError, ValueError, IndexError, InvalidToken):
@@ -315,6 +327,25 @@ def _deliver_invitation(mailer: InvitationMailer, recipient: Address, token: str
     if mailer.send(recipient, token):
         return _InvitationToken(email_status="accepted")
     return _InvitationToken(token=token, email_status="unconfirmed")
+
+
+@router.patch(
+    "/admin/invitations/{invitation_id}", response_model_exclude_none=True,
+    openapi_extra=_json_body_schema(_InvitationEmail),
+)
+def change_invitation_email(
+    invitation_id: UUID, db: Db, request: Request, response: Response,
+    actor: Annotated[CurrentIdentity, Depends(require_permission(*_PROVISION_PERMISSIONS))],
+    body: Annotated[_InvitationEmail, Depends(_invitation_email_body)],
+) -> _InvitationToken:
+    _authorize_write(request, db, actor, set(_PROVISION_PERMISSIONS))
+    _invitation_recipient(body.email)
+    invitation = db.get(UserInvitation, invitation_id)
+    if invitation is None:
+        raise HTTPException(404, "Invitation not found.")
+    token = service.replace_invitation_email(db, actor.id, invitation, body.email)
+    response.headers.update(_NO_STORE)
+    return _InvitationToken(token=token)
 
 
 @router.post(
